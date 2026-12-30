@@ -1,0 +1,11 @@
+# Khóa Zernio, lịch đăng và bản sao video nằm trong data/: không bao giờ đưa lên Git
+data/
+*.db
+*.db-*
+.env*
+*.mp4
+*.mov
+*.webm
+node_modules/
+__pycache__/
+.claude/

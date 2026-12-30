@@ -1,0 +1,281 @@
+const $ = (s, el = document) => el.querySelector(s);
+/** Tạo phần tử; chuỗi luôn đi qua textContent nên caption không thể chèn mã. */
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className = v;
+    else if (k === 'style') el.style.cssText = v;
+    else if (k in el && k !== 'list' && k !== 'draggable') el[k] = v;
+    else el.setAttribute(k, v);
+  }
+  el.append(...kids.flat(3).filter((x) => x !== null && x !== undefined && x !== false));
+  return el;
+}
+const VN = 7 * 3600e3, DAY = 86400e3;
+const day = (ms) => new Date(ms + VN).toISOString().slice(0, 10);
+const hm = (ms) => new Date(ms + VN).toISOString().slice(11, 16);
+const toMs = (d, t) => Date.parse(`${d}T${t}:00+07:00`);
+const dm = (d) => d.slice(8) + '/' + d.slice(5, 7);
+const WD = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
+const wd = (d) => WD[new Date(d + 'T00:00:00Z').getUTCDay()];
+const ST = { draft: 'Nháp', sending: 'Đang gửi', scheduled: 'Đã hẹn', published: 'Đã đăng', failed: 'Chưa gửi được', rejected: 'Đăng lỗi', unknown: 'Chưa rõ kết quả', manual: 'Đã hẹn tay' };
+const EDIT = ['draft', 'failed'];
+
+let S = { posts: [], channels: [], products: [], hasKey: false }, accounts = null;
+let tab = location.hash.slice(1) || 'videos', filter = 'todo', sel = new Set(), weekStart = null, prodId = null;
+const memo = JSON.parse(localStorage.getItem('lich') ?? '{}');
+const keep = (o) => localStorage.setItem('lich', JSON.stringify(Object.assign(memo, o)));
+
+function toast(msg, bad) { const t = h('div', { class: 'toast' + (bad ? ' bad' : '') }, msg); $('#toasts').append(t); setTimeout(() => t.remove(), bad ? 9000 : 4000); }
+async function call(method, url, body) {
+  const r = await fetch(url, { method, headers: { 'X-Lich': '1', 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) }).catch(() => { throw new Error('Mất kết nối với web. Hãy mở lại file chay-web.bat.'); });
+  const j = await r.json(); if (!r.ok) throw new Error(j.error); return j;
+}
+/** Gọi API, báo kết quả rồi tải lại màn hình. */
+async function act(url, body, ok) {
+  try { const r = await call('POST', url, body); if (ok) toast(typeof ok === 'function' ? ok(r) : ok); await refresh(); return r; }
+  catch (e) { toast(e.message, true); await refresh().catch(() => {}); return null; }
+}
+async function refresh() { S = await call('GET', '/api/state'); const ids = new Set(S.posts.map((p) => p.id)); sel = new Set([...sel].filter((i) => ids.has(i))); render(); }
+const chan = (id) => S.channels.find((c) => c.id === id);
+const thumb = (p) => `background-image:url(/thumb/${p.video_id})`;
+function dialog(...kids) { const d = $('#dlg'); d.replaceChildren(...kids.flat(3).filter(Boolean)); d.onclose = () => d.replaceChildren(); d.showModal(); return d; }
+const closeDlg = () => $('#dlg').close();
+const cancelBtn = () => h('button', { onclick: closeDlg }, 'Đóng');
+const preview = (p) => dialog(h('video', { src: `/video/${p.video_id}`, controls: true, autoplay: true }), h('p', { class: 'small mute' }, p.name), h('pre', {}, p.caption), h('div', { class: 'row', style: 'margin-top:12px' }, cancelBtn()));
+
+// ---------- Nhận video ----------
+let up = null;
+const norm = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').toLowerCase();
+function guessProduct(path) {
+  const words = ' ' + norm(path).replace(/[^a-z0-9]+/g, ' ') + ' ';
+  return S.products.find((p) => (p.match ?? '').split(',').some((k) => k.trim() && words.includes(' ' + norm(k).replace(/[^a-z0-9]+/g, ' ').trim() + ' ')))?.id;
+}
+async function filesFrom(dt) {
+  const entries = [...dt.items].map((i) => i.webkitGetAsEntry?.()).filter(Boolean), out = entries.length ? [] : [...dt.files];
+  const walk = async (e) => {
+    if (e.isFile) { const f = await new Promise((ok, no) => e.file(ok, no)); f.where = e.fullPath; out.push(f); }
+    else { const rd = e.createReader(); for (;;) { const b = await new Promise((ok, no) => rd.readEntries(ok, no)); if (!b.length) break; for (const x of b) await walk(x); } }
+  };
+  for (const e of entries) await walk(e);
+  return out;
+}
+async function addFiles(files) {
+  if (up) return toast('Đang nhận loạt video trước, chờ một chút nhé.', true);
+  const pathOf = (f) => f.where || f.webkitRelativePath || f.name;
+  const stem = (f) => pathOf(f).replace(/\.[^.]+$/, '').toLowerCase();
+  const vids = files.filter((f) => /\.(mp4|mov|webm)$/i.test(f.name)).sort((a, b) => pathOf(a).localeCompare(pathOf(b), 'vi', { numeric: true }));
+  if (!vids.length) return toast('Không thấy video MP4, MOV hoặc WebM nào.', true);
+  if (!S.channels.length) return toast('Hãy thêm kênh trước.', true);
+  const texts = new Map(); for (const f of files) if (/\.txt$/i.test(f.name) && f.size < 10000) texts.set(stem(f), await f.text());
+  const mode = memo.mode ?? 'split', chans = S.channels.map((c) => c.id);
+  up = { total: vids.length, done: 0, bytes: vids.reduce((n, f) => n + f.size, 0), sent: new Map() };
+  const errs = []; let dup = 0, base = Date.now();
+  const one = (f, i) => new Promise((ok) => {
+    const product = memo.product && memo.product !== 'auto' ? memo.product : guessProduct(pathOf(f)) ?? '';
+    const channels = mode === 'all' ? chans : mode === 'split' ? [chans[i % chans.length]] : [Number(mode)].filter((c) => chans.includes(c));
+    const q = new URLSearchParams({ name: f.name, product, channels: channels.join(','), ord: base + i / 1000, caption: texts.get(stem(f)) ?? '' });
+    const x = new XMLHttpRequest(); x.open('PUT', '/api/upload?' + q); x.setRequestHeader('X-Lich', '1');
+    x.upload.onprogress = (e) => { up.sent.set(i, e.loaded); drawProgress(); };
+    x.onloadend = () => { let j = {}; try { j = JSON.parse(x.responseText); } catch {} if (x.status !== 200) errs.push(`${f.name}: ${j.error ?? 'không nhận được'}`); else if (j.duplicate) dup++; up.done++; drawProgress(); ok(); };
+    x.send(f);
+  });
+  render();
+  for (let i = 0; i < vids.length; i++) await one(vids[i], i); // lần lượt để caption xoay vòng đúng thứ tự
+  const n = vids.length - errs.length - dup; up = null;
+  if (n) toast(`Đã thêm ${n} video.`); if (dup) toast(`${dup} video đã có sẵn nên được bỏ qua.`); if (errs.length) toast(errs.slice(0, 6).join('\n'), true);
+  filter = 'todo'; await refresh();
+}
+function drawProgress() { const p = $('#prog'); if (!p || !up) return; p.value = [...up.sent.values()].reduce((a, b) => a + b, 0) / up.bytes; $('#progt').textContent = `Đang nhận ${up.done}/${up.total} video`; }
+
+function dropZone() {
+  if (up) return h('div', { class: 'drop' }, h('strong', { id: 'progt' }, `Đang nhận ${up.done}/${up.total} video`), h('progress', { id: 'prog', max: 1, value: 0 }));
+  const pick = h('input', { type: 'file', multiple: true, accept: '.mp4,.mov,.webm,.txt', hidden: true, onchange: (e) => addFiles([...e.target.files]) });
+  const opt = (v, t, cur) => h('option', { value: v, selected: String(cur) === String(v) }, t);
+  return h('div', { class: 'drop' }, h('strong', {}, 'Kéo nhiều video hoặc cả thư mục vào đây'),
+    h('span', { class: 'mute' }, 'Web tự nghe video để nhận ra sản phẩm, viết caption và hashtag'), pick,
+    h('div', { class: 'row' }, h('button', { class: 'main', onclick: () => pick.click() }, 'Chọn video'),
+      h('label', {}, 'Sản phẩm ', h('select', { onchange: (e) => keep({ product: e.target.value }) }, opt('auto', 'Tự nhận từ video', memo.product ?? 'auto'), S.products.map((p) => opt(p.id, p.name, memo.product)))),
+      h('label', {}, 'Đăng lên ', h('select', { onchange: (e) => keep({ mode: e.target.value }) }, opt('split', 'Chia đều các kênh', memo.mode ?? 'split'), opt('all', 'Tất cả các kênh', memo.mode), S.channels.map((c) => opt(c.id, 'Chỉ ' + c.name, memo.mode))))));
+}
+
+// ---------- Màn Video ----------
+const FILTERS = { todo: ['Cần làm', (p) => [...EDIT, 'unknown', 'rejected'].includes(p.status)], sent: ['Đã hẹn', (p) => ['sending', 'scheduled', 'manual'].includes(p.status)], done: ['Đã đăng', (p) => p.status === 'published'] };
+function videosView() {
+  const list = S.posts.filter(FILTERS[filter][1]), chosen = list.filter((p) => sel.has(p.id)), ids = chosen.map((p) => p.id), ed = chosen.length > 0 && chosen.every((p) => EDIT.includes(p.status));
+  const has = (...s) => chosen.length > 0 && chosen.every((p) => s.includes(p.status));
+  const allBox = h('input', { type: 'checkbox', checked: list.length > 0 && ids.length === list.length, onchange: (e) => { sel = new Set(e.target.checked ? list.map((p) => p.id) : []); render(); } });
+  return [dropZone(),
+    h('div', { class: 'bar' }, h('div', { class: 'row' },
+      h('label', { class: 'c' }, allBox, chosen.length ? `Đã chọn ${chosen.length}` : 'Chọn tất cả'),
+      h('div', { class: 'row', role: 'group' }, Object.entries(FILTERS).map(([k, [t, f]]) => h('button', { style: k === filter ? 'border-color:var(--main);color:var(--main);font-weight:600' : '', onclick: () => { filter = k; sel.clear(); render(); } }, `${t} (${S.posts.filter(f).length})`))),
+      filter === 'todo' && [h('button', { disabled: !ed, onclick: () => scheduleDlg(ids) }, 'Tự xếp lịch'),
+        h('button', { disabled: !ed, onclick: () => act('/api/posts/captions', { ids }, 'Đã đổi caption.') }, 'Đổi caption khác'),
+        h('button', { disabled: !ed, onclick: () => pasteDlg(ids) }, 'Dán caption hàng loạt'),
+        h('button', { class: 'main', disabled: !has('draft', 'failed', 'unknown'), onclick: () => sendDlg(chosen) }, 'Gửi lịch')],
+      has('scheduled', 'rejected', 'manual') && h('button', { onclick: () => act('/api/posts/recall', { ids }, 'Đã hủy lịch, bài về lại Nháp.') }, 'Hủy lịch'),
+      filter === 'sent' && S.hasKey && h('button', { onclick: () => act('/api/sync', {}, 'Đã cập nhật.') }, 'Cập nhật kết quả'),
+      has('draft', 'failed', 'published', 'manual') && h('button', { class: 'bad', onclick: () => deleteDlg(ids) }, 'Xóa'))),
+    list.length ? list.map(postRow) : h('div', { class: 'empty' }, filter === 'todo' ? 'Chưa có video nào cần làm. Kéo video vào ô phía trên để bắt đầu.' : 'Chưa có bài nào ở mục này.')];
+}
+function postRow(p) {
+  const ed = EDIT.includes(p.status), upd = (o) => act('/api/posts/update', { ids: [p.id], ...o });
+  const d = h('input', { type: 'date', value: p.scheduled_at ? day(p.scheduled_at) : '', disabled: !ed, 'aria-label': 'Ngày đăng' });
+  const t = h('input', { type: 'time', value: p.scheduled_at ? hm(p.scheduled_at) : '', disabled: !ed, 'aria-label': 'Giờ đăng' });
+  const when = () => { if (d.value && t.value) upd({ scheduled_at: toMs(d.value, t.value) }); else if (!d.value && !t.value && p.scheduled_at) upd({ scheduled_at: null }); };
+  d.onchange = t.onchange = when;
+  const cnt = h('span', { class: 'small mute' }, `${p.caption.length}/2200`);
+  return h('article', { class: 'post' + (sel.has(p.id) ? ' sel' : '') },
+    h('input', { type: 'checkbox', checked: sel.has(p.id), 'aria-label': 'Chọn ' + p.name, onchange: (e) => { e.target.checked ? sel.add(p.id) : sel.delete(p.id); render(); } }),
+    h('button', { class: 'thumb', style: thumb(p), 'aria-label': 'Xem ' + p.name, onclick: () => preview(p) }, h('span', {}, Math.round(p.duration) + 's')),
+    h('div', {}, h('textarea', { rows: 4, maxLength: 2200, value: p.caption, disabled: !ed, 'aria-label': 'Caption', placeholder: p.auto ? 'Đang nghe video để viết caption…' : 'Caption và hashtag', oninput: (e) => { cnt.textContent = `${e.target.value.length}/2200`; }, onchange: (e) => upd({ caption: e.target.value }) }),
+      h('div', { class: 'row', style: 'justify-content:space-between' }, h('span', { class: 'small mute' }, p.name), cnt)),
+    h('div', { class: 'stack' },
+      h('select', { disabled: !ed, 'aria-label': 'Kênh', onchange: (e) => upd({ channel_id: Number(e.target.value) }) }, S.channels.map((c) => h('option', { value: c.id, selected: c.id === p.channel_id }, c.name))),
+      h('select', { disabled: !ed, 'aria-label': 'Sản phẩm', onchange: (e) => upd({ product_id: Number(e.target.value) || null }) }, h('option', { value: '' }, 'Chưa chọn sản phẩm'), S.products.map((x) => h('option', { value: x.id, selected: x.id === p.product_id }, x.name)))),
+    h('div', { class: 'stack' }, d, t, h('span', { class: 'tag ' + (p.auto ? 'sending' : p.status) }, p.auto ? 'Đang viết caption' : ST[p.status]), p.error && h('span', { class: 'small err' }, p.error),
+      EDIT.includes(p.status) && !p.auto && S.products.find((x) => x.id === p.product_id)?.kind === 'music' && h('span', { class: 'small mute' }, 'Chỉ có nhạc. Nếu là video sản phẩm, hãy chọn lại sản phẩm.'),
+      p.url && h('a', { href: /^https:\/\//.test(p.url) ? p.url : '#', target: '_blank', rel: 'noopener' }, 'Xem trên TikTok'),
+      p.status === 'unknown' && h('button', { onclick: () => resolveDlg(p) }, 'Xử lý')));
+}
+function scheduleDlg(ids) {
+  const i = h('input', { type: 'date', value: day(Date.now()), min: day(Date.now()) });
+  dialog(h('h2', {}, `Tự xếp lịch ${ids.length} bài`), h('p', { class: 'mute' }, 'Mỗi bài vào khung giờ trống gần nhất của kênh. Đổi khung giờ ở mục Kênh.'),
+    h('ul', {}, S.channels.map((c) => h('li', {}, `${c.name}: ${c.slots.join(', ')}`))), h('label', { class: 'f' }, 'Bắt đầu từ ngày', i),
+    h('div', { class: 'row', style: 'margin-top:16px' }, h('button', { class: 'main', onclick: async () => { closeDlg(); if (await act('/api/posts/autoschedule', { ids, startDay: i.value }, (r) => r.count ? `Đã xếp ${r.count} bài, từ ${dm(r.from)} đến ${dm(r.to)}.` : 'Không xếp được bài nào.')) { weekStart = null; } } }, 'Xếp lịch'), cancelBtn()));
+}
+function pasteDlg(ids) {
+  const ta = h('textarea', { rows: 12, placeholder: 'Caption 1 #hashtag\n\nCaption 2 #hashtag' });
+  const ordered = S.posts.filter((p) => ids.includes(p.id)).map((p) => p.id);
+  dialog(h('h2', {}, 'Dán caption hàng loạt'), h('p', { class: 'mute' }, `Cách mỗi caption bằng một dòng trống. Web gán lần lượt từ trên xuống cho ${ids.length} bài đã chọn.`), ta,
+    h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'main', onclick: () => { const captions = ta.value.split(/\r?\n\s*\r?\n/).map((x) => x.trim()).filter(Boolean); if (!captions.length) return toast('Chưa có caption nào.', true); closeDlg(); act('/api/posts/captions', { ids: ordered, captions }, `Đã gán ${Math.min(captions.length, ids.length)} caption.`); } }, 'Gán caption'), cancelBtn()));
+}
+function deleteDlg(ids) {
+  dialog(h('h2', {}, `Xóa ${ids.length} bài khỏi web?`), h('p', {}, 'Bản sao video trong web cũng bị xóa. Video gốc của bạn và bài đã có trên TikTok không bị ảnh hưởng.'),
+    h('div', { class: 'row' }, h('button', { class: 'bad', onclick: () => { closeDlg(); act('/api/posts/delete', { ids }, 'Đã xóa.'); } }, 'Xóa'), cancelBtn()));
+}
+function resolveDlg(p) {
+  dialog(h('h2', {}, 'Chưa rõ bài đã được hẹn hay chưa'), h('p', {}, 'Mạng bị ngắt lúc đang gửi. Bấm Gửi lại an toàn: nếu Zernio đã nhận bài trong 24 giờ qua, bài sẽ không bị tạo hai lần.'),
+    h('p', {}, 'Nếu bạn đã mở Zernio và chắc chắn không có bài này, hãy đưa bài về Nháp.'),
+    h('div', { class: 'row' }, h('button', { class: 'main', onclick: () => { closeDlg(); sendDlg([p]); } }, 'Gửi lại an toàn'), h('button', { onclick: () => { closeDlg(); act('/api/posts/resolve', { ids: [p.id] }, 'Đã đưa về Nháp.'); } }, 'Không có, đưa về Nháp'), cancelBtn()));
+}
+function sendDlg(posts) {
+  const auto = posts.filter((p) => chan(p.channel_id).account_id), man = posts.length - auto.length;
+  if (!auto.length) return dialog(h('h2', {}, 'Các kênh này chưa nối Zernio'), h('p', {}, 'Nối kênh ở mục Kênh để web tự đăng, hoặc dùng mục Hẹn tay.'), h('div', { class: 'row' }, h('button', { class: 'main', onclick: () => { closeDlg(); go('settings'); } }, 'Nối kênh'), h('button', { onclick: () => { closeDlg(); go('manual'); } }, 'Hẹn tay'), cancelBtn()));
+  const box = (on = false) => h('input', { type: 'checkbox', checked: on });
+  const o = { comment: box(memo.comment), duet: box(memo.duet), stitch: box(memo.stitch), ai: box() }, ok = box();
+  const com = h('select', {}, h('option', { value: '' }, 'Hãy chọn'), h('option', { value: 'none' }, 'Không quảng bá'), h('option', { value: 'brand_organic' }, 'Quảng bá cho chính tôi'), h('option', { value: 'brand_content' }, 'Quảng bá cho bên khác, có hoa hồng hoặc trả phí'));
+  dialog(h('h2', {}, `Gửi ${auto.length} bài để tự đăng công khai`),
+    h('ul', {}, S.channels.filter((c) => auto.some((p) => p.channel_id === c.id)).map((c) => h('li', {}, `${c.name} (@${c.username}): ${auto.filter((p) => p.channel_id === c.id).length} bài`))),
+    man > 0 && h('p', { class: 'mute' }, `${man} bài thuộc kênh chưa nối sẽ được bỏ qua, hãy làm ở mục Hẹn tay.`),
+    h('div', { class: 'stack' }, h('label', { class: 'c' }, o.comment, 'Cho phép bình luận'), h('label', { class: 'c' }, o.duet, 'Cho phép Duet'), h('label', { class: 'c' }, o.stitch, 'Cho phép Stitch'), h('label', { class: 'c' }, o.ai, 'Video có nội dung do AI tạo'),
+      h('label', { class: 'f' }, 'Nội dung quảng bá', com),
+      h('label', { class: 'c' }, ok, h('span', {}, 'Tôi đã xem các video này, đồng ý gửi lên TikTok và đồng ý với ', h('a', { href: 'https://www.tiktok.com/legal/page/global/music-usage-confirmation/en', target: '_blank', rel: 'noopener' }, 'Xác nhận sử dụng nhạc'), ' của TikTok.'))),
+    h('div', { class: 'row', style: 'margin-top:16px' }, h('button', { class: 'main', onclick: async () => {
+      if (!com.value) return toast('Hãy chọn mục Nội dung quảng bá.', true); if (!ok.checked) return toast('Hãy đánh dấu ô đồng ý trước khi gửi.', true);
+      keep({ comment: o.comment.checked, duet: o.duet.checked, stitch: o.stitch.checked }); closeDlg(); sel.clear();
+      const r = await act('/api/posts/send', { ids: auto.map((p) => p.id), consent: true, options: { ...Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v.checked])), commercial: com.value } }, (r) => r.queued ? `Đang gửi ${r.queued} bài. Hãy để web mở đến khi gửi xong.` : 'Không có bài nào được gửi.');
+      if (r?.errors.length) toast(r.errors.slice(0, 6).join('\n'), true); } }, 'Gửi lịch'), cancelBtn()));
+}
+
+// ---------- Màn Lịch ----------
+let dragId = null;
+const dropOn = (el, fn) => { el.ondragover = (e) => { if (dragId) { e.preventDefault(); el.classList.add('over'); } }; el.ondragleave = () => el.classList.remove('over'); el.ondrop = (e) => { e.preventDefault(); e.stopPropagation(); const p = S.posts.find((x) => x.id === dragId); dragId = null; if (p) fn(p); }; return el; };
+function eventCard(p) {
+  const ed = EDIT.includes(p.status), c = chan(p.channel_id);
+  return h('div', { class: 'ev', draggable: String(ed), style: `--c:${c.color}`, title: ed ? 'Kéo để đổi giờ' : 'Hủy lịch ở mục Video trước khi đổi giờ', ondragstart: () => { dragId = p.id; }, ondragend: () => { dragId = null; }, ondblclick: () => preview(p) },
+    h('div', { class: 'pic', style: thumb(p) }), h('div', {}, h('b', {}, p.scheduled_at ? hm(p.scheduled_at) + ' ' : ''), h('span', { class: 'mute' }, ST[p.status]), h('div', { class: 't' }, p.caption || p.name)));
+}
+function calendarView() {
+  const today = day(Date.now());
+  weekStart ??= (() => { const n = new Date(today + 'T00:00:00Z').getUTCDay(); return day(toMs(today, '00:00') - ((n + 6) % 7) * DAY); })();
+  const days = [...Array(7)].map((_, i) => day(toMs(weekStart, '00:00') + i * DAY));
+  const shift = (n) => { weekStart = day(toMs(weekStart, '00:00') + n * 7 * DAY); render(); };
+  const move = (p, ms, cid) => { if (cid && cid !== p.channel_id) return toast(`Bài này thuộc ${chan(p.channel_id).name}. Hãy thả vào khung giờ của kênh đó.`, true); if (ms < Date.now()) return toast('Giờ này đã qua.', true); act('/api/posts/update', { ids: [p.id], scheduled_at: ms }); };
+  const wait = S.posts.filter((p) => !p.scheduled_at && EDIT.includes(p.status));
+  return [h('div', { class: 'row', style: 'margin-bottom:12px' }, h('button', { onclick: () => shift(-1) }, 'Tuần trước'), h('button', { onclick: () => { weekStart = null; render(); } }, 'Tuần này'), h('button', { onclick: () => shift(1) }, 'Tuần sau'),
+      h('b', {}, `${dm(days[0])} đến ${dm(days[6])}`), S.channels.map((c) => h('span', { style: `--c:${c.color}` }, h('i', { class: 'dot' }), c.name))),
+    wait.length > 0 && h('div', { class: 'card' }, h('p', { class: 'mute' }, `${wait.length} bài chưa có giờ. Kéo xuống lịch bên dưới.`), h('div', { class: 'waiting' }, wait.map(eventCard))),
+    h('div', { class: 'week' }, days.map((d) => {
+      const ps = S.posts.filter((p) => p.scheduled_at && day(p.scheduled_at) === d);
+      const items = ps.map((p) => [p.scheduled_at, eventCard(p)]);
+      for (const c of S.channels) for (const s of c.slots) { const ms = toMs(d, s); if (ms > Date.now() && !ps.some((p) => p.channel_id === c.id && p.scheduled_at === ms)) items.push([ms, dropOn(h('div', { class: 'slot', style: `--c:${c.color}` }, `${s} trống`), (p) => move(p, ms, c.id))]); }
+      items.sort((a, b) => a[0] - b[0]);
+      return dropOn(h('section', { class: 'day' + (d === today ? ' today' : d < today ? ' past' : '') }, h('h3', {}, `${wd(d)} ${dm(d)}`, h('span', { class: 'mute' }, ps.length ? `${ps.length} bài` : '')), items.map((x) => x[1])), (p) => move(p, toMs(d, p.scheduled_at ? hm(p.scheduled_at) : '19:00')));
+    }))];
+}
+
+// ---------- Màn Hẹn tay ----------
+async function copy(t) { try { await navigator.clipboard.writeText(t); toast('Đã chép caption.'); } catch { toast('Trình duyệt chặn chép. Hãy bôi đen caption để chép.', true); } }
+function manualView() {
+  const chs = S.channels.filter((c) => !c.account_id);
+  return [h('div', { class: 'card' }, h('h2', {}, 'Dành cho kênh không nối Zernio, bao nhiêu kênh cũng miễn phí'), h('p', { class: 'mute', style: 'margin:0' }, 'Web mở thư mục có video đánh số theo thứ tự giờ đăng. Bạn đưa video vào TikTok Studio, dán caption, đặt giờ rồi bấm Đã hẹn.')),
+    !chs.length && h('div', { class: 'empty' }, 'Tất cả các kênh đã nối Zernio nên không cần hẹn tay.'),
+    chs.map((c) => {
+      const ps = S.posts.filter((p) => p.channel_id === c.id && EDIT.includes(p.status) && p.scheduled_at > Date.now()).sort((a, b) => a.scheduled_at - b.scheduled_at);
+      return h('section', { class: 'card', style: `--c:${c.color}` }, h('div', { class: 'row', style: 'margin-bottom:10px' }, h('h2', {}, h('i', { class: 'dot' }), c.name), h('span', { class: 'mute' }, `${ps.length} bài chờ hẹn`),
+        ps.length > 0 && [h('button', { class: 'main', onclick: () => act('/api/export', { channel_id: c.id }, (r) => `Đã mở thư mục ${r.count} video.`) }, 'Mở thư mục video'), h('a', { class: 'btn', href: 'https://www.tiktok.com/tiktokstudio/upload', target: '_blank', rel: 'noopener' }, 'Mở TikTok Studio')]),
+        ps.length ? ps.map((p, i) => h('div', { class: 'post', style: 'grid-template-columns:72px 1fr auto' }, h('button', { class: 'thumb', style: thumb(p), 'aria-label': 'Xem ' + p.name, onclick: () => preview(p) }),
+          h('div', {}, h('b', {}, `Video ${String(i + 1).padStart(2, '0')}: ${hm(p.scheduled_at)}, ${wd(day(p.scheduled_at))} ${dm(day(p.scheduled_at))}`), h('pre', {}, p.caption)),
+          h('div', { class: 'stack' }, h('button', { onclick: () => copy(p.caption) }, 'Chép caption'), h('button', { onclick: () => act('/api/posts/manual', { ids: [p.id] }, 'Đã đánh dấu.') }, 'Đã hẹn')))) : h('p', { class: 'mute' }, 'Chưa có bài nào đã xếp giờ. Vào mục Video, chọn bài rồi bấm Tự xếp lịch.'));
+    })];
+}
+
+// ---------- Màn Mẫu caption ----------
+function productsView() {
+  const p = prodId === 0 ? { name: '', match: '', heard: '', hooks: '', ctas: S.products[0]?.ctas ?? '', fixed_tags: '', pool_tags: '' } : S.products.find((x) => x.id === prodId) ?? S.products[0];
+  if (p?.id) prodId = p.id;
+  const f = {}; const fld = (k, label, rows) => h('label', { class: 'f' }, label, f[k] = rows ? h('textarea', { rows, value: p[k] ?? '' }) : h('input', { value: p[k] ?? '' }));
+  return [h('div', { class: 'row', style: 'margin-bottom:12px' }, S.products.map((x) => h('button', { style: x.id === p?.id ? 'border-color:var(--main);color:var(--main);font-weight:600' : '', onclick: () => { prodId = x.id; render(); } }, x.name)), h('button', { onclick: () => { prodId = 0; render(); } }, 'Thêm sản phẩm')),
+    p && h('div', { class: 'card stack' }, h('p', { class: 'mute', style: 'margin:0' }, 'Mỗi caption gồm một câu mở, một câu kết và khoảng 5 hashtag. Web ưu tiên câu ít dùng nhất.'),
+      fld('name', 'Tên sản phẩm'),
+      p.kind === 'music' ? h('p', { class: 'mute', style: 'margin:0' }, 'Web dùng mẫu này khi video chỉ có nhạc, không có lời nói.') : p.kind === 'other' ? h('p', { class: 'mute', style: 'margin:0' }, 'Web dùng mẫu này khi nghe có lời nhưng không nhận ra sản phẩm nào.') :
+        h('div', { class: 'grid2' }, fld('heard', 'Từ hay được nói trong video, cách nhau bằng dấu phẩy'), fld('match', 'Từ khóa trong tên thư mục, cách nhau bằng dấu phẩy')),
+      h('div', { class: 'grid2' }, fld('hooks', 'Câu mở, mỗi dòng một câu', 13), fld('ctas', 'Câu kết, mỗi dòng một câu', 13)),
+      h('div', { class: 'grid2' }, fld('fixed_tags', 'Hashtag luôn có', 2), fld('pool_tags', 'Hashtag xoay vòng', 2)),
+      h('div', { class: 'row' }, h('button', { class: 'main', onclick: async () => { const r = await act('/api/products/save', { id: p.id, ...Object.fromEntries(Object.entries(f).map(([k, e]) => [k, e.value])) }, 'Đã lưu.'); if (r) { prodId = r.id; render(); } } }, 'Lưu'),
+        p.id && !['music', 'other'].includes(p.kind) && h('button', { class: 'bad', onclick: () => dialog(h('h2', {}, `Xóa mẫu caption của ${p.name}?`), h('p', {}, 'Các bài đã có caption vẫn giữ nguyên.'), h('div', { class: 'row' }, h('button', { class: 'bad', onclick: () => { closeDlg(); prodId = null; act('/api/products/delete', { id: p.id }, 'Đã xóa.'); } }, 'Xóa'), cancelBtn())) }, 'Xóa')))];
+}
+
+// ---------- Màn Kênh ----------
+const PALETTE = ['#0f766e', '#c2410c', '#6d28d9', '#1d4ed8', '#be185d', '#4d7c0f'];
+function settingsView() {
+  const key = h('input', { type: 'password', autocomplete: 'off', placeholder: S.hasKey ? 'Đã lưu khóa, dán khóa mới để thay' : 'Dán khóa API Zernio', style: 'width:340px', 'aria-label': 'Khóa Zernio' });
+  const save = async (k) => { try { accounts = (await call('POST', '/api/key', { key: k })).accounts; toast(k ? `Đã kết nối, thấy ${accounts.length} tài khoản TikTok.` : 'Đã xóa khóa.'); await refresh(); } catch (e) { toast(e.message, true); } };
+  return [h('div', { class: 'card' }, h('h2', {}, 'Tự động đăng bằng Zernio'), h('p', { class: 'mute' }, 'Theo bảng giá của Zernio (xem ngày 30/12/2026), 2 kênh đầu miễn phí và không cần thẻ. Kênh thứ 3 trở đi có thể để hẹn tay, không mất phí.'),
+      h('ol', {}, h('li', {}, 'Tạo tài khoản tại ', h('a', { href: 'https://zernio.com', target: '_blank', rel: 'noopener' }, 'zernio.com'), ' và kết nối kênh TikTok.'), h('li', {}, 'Tạo khóa API trên Zernio, dán vào đây. Khóa chỉ lưu trên máy này.'), h('li', {}, 'Chọn tài khoản TikTok cho từng kênh bên dưới.')),
+      h('div', { class: 'row' }, key, h('button', { class: 'main', onclick: () => key.value.trim() ? save(key.value.trim()) : toast('Hãy dán khóa trước.', true) }, 'Kết nối'),
+        S.hasKey && [h('button', { onclick: async () => { try { accounts = (await call('GET', '/api/accounts')).accounts; toast(`Thấy ${accounts.length} tài khoản TikTok.`); render(); } catch (e) { toast(e.message, true); } } }, 'Tải lại tài khoản'), h('button', { class: 'bad', onclick: () => save('') }, 'Xóa khóa')])),
+    [...S.channels, { name: '', slots: ['11:30', '19:30'], color: PALETTE[S.channels.length % PALETTE.length] }].map((c) => {
+      const name = h('input', { value: c.name, placeholder: 'Tên kênh' }), color = h('input', { type: 'color', value: c.color, style: 'height:36px;padding:3px' }), slots = h('input', { value: c.slots.join(', ') });
+      const list = accounts ?? []; const opts = c.account_id && !list.some((a) => a.id === c.account_id) ? [{ id: c.account_id, username: c.username }, ...list] : list;
+      const acc = h('select', {}, h('option', { value: '' }, 'Hẹn tay, không nối'), opts.map((a) => h('option', { value: a.id, selected: a.id === c.account_id }, '@' + a.username + (a.needsReconnection ? ' (cần nối lại)' : ''))));
+      return h('section', { class: 'card' }, h('h2', {}, c.id ? c.name : 'Thêm kênh mới'), h('div', { class: 'grid2' }, h('label', { class: 'f' }, 'Tên kênh', name), h('label', { class: 'f' }, 'Tài khoản TikTok', acc), h('label', { class: 'f' }, `Khung giờ đăng mỗi ngày`, slots), h('label', { class: 'f' }, 'Màu trên lịch', color)),
+        h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: c.id ? 'main' : '', onclick: () => act('/api/channels/save', { id: c.id, name: name.value, color: color.value, slots: slots.value.split(/[,\s]+/).filter(Boolean).map((s) => s.replace(/^(\d):/, '0$1:')), account_id: acc.value, username: opts.find((a) => a.id === acc.value)?.username }, 'Đã lưu kênh.') }, c.id ? 'Lưu' : 'Thêm kênh'),
+          c.id && h('button', { class: 'bad', onclick: () => act('/api/channels/delete', { id: c.id }, 'Đã xóa kênh.') }, 'Xóa kênh')));
+    })];
+}
+
+const VIEWS = { videos: videosView, calendar: calendarView, manual: manualView, products: productsView, settings: settingsView };
+function render() {
+  if (!VIEWS[tab]) tab = 'videos';
+  for (const b of $('#tabs').children) { b.classList.toggle('on', b.dataset.tab === tab); b.setAttribute('aria-current', b.dataset.tab === tab ? 'page' : 'false'); }
+  $('#main').replaceChildren(...VIEWS[tab]().flat(3).filter(Boolean));
+}
+function go(t) { tab = t; history.replaceState(null, '', '#' + t); render(); if (t === 'settings' && S.hasKey && !accounts) call('GET', '/api/accounts').then((r) => { accounts = r.accounts; if (tab === 'settings') render(); }).catch((e) => toast(e.message, true)); }
+$('#tabs').onclick = (e) => { if (e.target.dataset.tab) go(e.target.dataset.tab); };
+// Thả file ở bất cứ đâu trên trang đều được nhận, tránh việc trình duyệt mở video đè lên web.
+const isFiles = (e) => e.dataTransfer?.types.includes('Files');
+addEventListener('dragover', (e) => { if (isFiles(e)) { e.preventDefault(); $('.drop')?.classList.add('over'); } });
+addEventListener('dragleave', (e) => { if (!e.relatedTarget) $('.drop')?.classList.remove('over'); });
+addEventListener('drop', async (e) => { if (!isFiles(e)) return; e.preventDefault(); $('.drop')?.classList.remove('over'); const f = await filesFrom(e.dataTransfer); if (tab !== 'videos') go('videos'); addFiles(f); });
+addEventListener('beforeunload', (e) => { if (up) e.preventDefault(); });
+// Tự làm mới khi không ai đang gõ, kéo hoặc mở hộp thoại.
+let last = 0;
+setInterval(() => {
+  const busy = up || dragId || $('#dlg').open || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) || ['products', 'settings'].includes(tab);
+  if (!busy && Date.now() - last > (S.sending || S.posts.some((p) => p.auto) ? 2000 : 20000)) { last = Date.now(); refresh().catch(() => {}); }
+}, 1000);
+refresh().then(() => go(tab)).catch((e) => toast(e.message, true));
