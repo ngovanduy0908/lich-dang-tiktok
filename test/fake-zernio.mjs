@@ -7,6 +7,8 @@ export function fakeZernio(port = 0) {
     const base = `http://127.0.0.1:${srv.address().port}`, out = (c, d) => r.writeHead(c, { 'Content-Type': 'application/json' }).end(JSON.stringify(d));
     if (q.method === 'PUT') { f.bytes += raw.length; return r.writeHead(q.headers.authorization ? 400 : 200).end(); }
     if (q.headers.authorization !== 'Bearer sk_test') return out(401, { error: { code: 'invalid_credentials', message: 'bad' } });
+    // Zernio thật từ chối mọi lệnh ghi thiếu mã chống trùng.
+    if (q.method !== 'GET' && !q.headers['idempotency-key']) return out(400, { error: { code: 'invalid_field_value', message: 'Idempotency-Key header is required.' } });
     if (q.url.startsWith('/accounts')) return out(200, { data: [{ id: 'a1', username: 'kenh_mot', status: 'connected' }, { id: 'a2', username: 'kenh_hai', status: 'connected' }], pagination: { hasMore: false } });
     if (q.url === '/media/uploads') { const id = 'u' + ++f.uploads; return out(201, { id, uploadUrl: `${base}/put/${id}`, url: `${base}/${id}.mp4`, expiresIn: 3600 }); }
     if (q.url.endsWith('/complete')) return out(200, { url: `${base}/${q.url.split('/')[3]}.mp4`, status: 'completed' });
