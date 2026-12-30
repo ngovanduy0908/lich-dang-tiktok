@@ -22,6 +22,9 @@ const WD = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
 const wd = (d) => WD[new Date(d + 'T00:00:00Z').getUTCDay()];
 const ST = { draft: 'Nháp', sending: 'Đang gửi', scheduled: 'Đã hẹn', published: 'Đã đăng', failed: 'Chưa gửi được', rejected: 'Đăng lỗi', unknown: 'Chưa rõ kết quả', manual: 'Đã hẹn tay' };
 const EDIT = ['draft', 'failed'];
+// Đã tới giờ nhưng Zernio chưa xác nhận: video có thể đã hiện trên TikTok rồi.
+const due = (p) => p.status === 'scheduled' && p.scheduled_at < Date.now();
+const label = (p) => (p.auto ? 'Đang viết caption' : due(p) ? 'Đang đăng, chờ xác nhận' : ST[p.status]);
 
 let S = { posts: [], channels: [], products: [], hasKey: false }, accounts = null;
 let tab = location.hash.slice(1) || 'videos', filter = 'todo', sel = new Set(), weekStart = null, prodId = null;
@@ -38,7 +41,12 @@ async function act(url, body, ok) {
   try { const r = await call('POST', url, body); if (ok) toast(typeof ok === 'function' ? ok(r) : ok); await refresh(); return r; }
   catch (e) { toast(e.message, true); await refresh().catch(() => {}); return null; }
 }
-async function refresh() { S = await call('GET', '/api/state'); const ids = new Set(S.posts.map((p) => p.id)); sel = new Set([...sel].filter((i) => ids.has(i))); render(); }
+async function refresh() {
+  const before = new Set(S.posts.filter((p) => p.status === 'scheduled').map((p) => p.id));
+  S = await call('GET', '/api/state');
+  const live = S.posts.filter((p) => p.status === 'published' && before.has(p.id)).length;
+  if (live) toast(`${live} bài vừa lên TikTok, xem ở mục Đã đăng.`);
+  const ids = new Set(S.posts.map((p) => p.id)); sel = new Set([...sel].filter((i) => ids.has(i))); render(); }
 const chan = (id) => S.channels.find((c) => c.id === id);
 const thumb = (p) => `background-image:url(/thumb/${p.video_id})`;
 function dialog(...kids) { const d = $('#dlg'); d.replaceChildren(...kids.flat(3).filter(Boolean)); d.onclose = () => d.replaceChildren(); d.showModal(); return d; }
@@ -135,7 +143,7 @@ function postRow(p) {
     h('div', { class: 'stack' },
       h('select', { disabled: !ed, 'aria-label': 'Kênh', onchange: (e) => upd({ channel_id: Number(e.target.value) }) }, S.channels.map((c) => h('option', { value: c.id, selected: c.id === p.channel_id }, c.name))),
       h('select', { disabled: !ed, 'aria-label': 'Sản phẩm', onchange: (e) => upd({ product_id: Number(e.target.value) || null }) }, h('option', { value: '' }, 'Chưa chọn sản phẩm'), S.products.map((x) => h('option', { value: x.id, selected: x.id === p.product_id }, x.name)))),
-    h('div', { class: 'stack' }, d, t, h('span', { class: 'tag ' + (p.auto ? 'sending' : p.status) }, p.auto ? 'Đang viết caption' : ST[p.status]), p.error && h('span', { class: 'small err' }, p.error),
+    h('div', { class: 'stack' }, d, t, h('span', { class: 'tag ' + (p.auto ? 'sending' : p.status) }, label(p)), p.error && h('span', { class: 'small err' }, p.error),
       EDIT.includes(p.status) && !p.auto && S.products.find((x) => x.id === p.product_id)?.kind === 'music' && h('span', { class: 'small mute' }, 'Chỉ có nhạc. Nếu là video sản phẩm, hãy chọn lại sản phẩm.'),
       p.url && h('a', { href: /^https:\/\//.test(p.url) ? p.url : '#', target: '_blank', rel: 'noopener' }, 'Xem trên TikTok'),
       p.status === 'unknown' && h('button', { onclick: () => resolveDlg(p) }, 'Xử lý')));
@@ -186,7 +194,7 @@ const dropOn = (el, fn) => { el.ondragover = (e) => { if (dragId) { e.preventDef
 function eventCard(p) {
   const ed = EDIT.includes(p.status), c = chan(p.channel_id);
   return h('div', { class: 'ev', draggable: String(ed), style: `--c:${c.color}`, title: ed ? 'Kéo để đổi giờ' : 'Hủy lịch ở mục Video trước khi đổi giờ', ondragstart: () => { dragId = p.id; }, ondragend: () => { dragId = null; }, ondblclick: () => preview(p) },
-    h('div', { class: 'pic', style: thumb(p) }), h('div', {}, h('b', {}, p.scheduled_at ? hm(p.scheduled_at) + ' ' : ''), h('span', { class: 'mute' }, ST[p.status]), h('div', { class: 't' }, p.caption || p.name)));
+    h('div', { class: 'pic', style: thumb(p) }), h('div', {}, h('b', {}, p.scheduled_at ? hm(p.scheduled_at) + ' ' : ''), h('span', { class: 'mute' }, label(p)), h('div', { class: 't' }, p.caption || p.name)));
 }
 function calendarView() {
   const today = day(Date.now());
@@ -275,7 +283,7 @@ addEventListener('beforeunload', (e) => { if (up) e.preventDefault(); });
 // Tự làm mới khi không ai đang gõ, kéo hoặc mở hộp thoại.
 let last = 0;
 setInterval(() => {
-  const busy = up || dragId || $('#dlg').open || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) || ['products', 'settings'].includes(tab);
-  if (!busy && Date.now() - last > (S.sending || S.posts.some((p) => p.auto) ? 2000 : 20000)) { last = Date.now(); refresh().catch(() => {}); }
+  const busy = up || dragId || $('#dlg').open || document.activeElement?.matches('input:not([type=checkbox]),textarea,select') || ['products', 'settings'].includes(tab);
+  if (!busy && Date.now() - last > (S.sending || S.posts.some((p) => p.auto) ? 2000 : S.posts.some(due) ? 5000 : 20000)) { last = Date.now(); refresh().catch(() => {}); }
 }, 1000);
 refresh().then(() => go(tab)).catch((e) => toast(e.message, true));

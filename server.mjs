@@ -200,11 +200,17 @@ let syncing = false;
 async function sync(everything) {
   if (syncing || !setting('zernio_key')) return;
   syncing = true;
+  let failed = null;
   try {
-    for (const p of all(`SELECT * FROM posts WHERE remote_id IS NOT NULL AND status='scheduled' AND (? OR scheduled_at<?)`, everything ? 1 : 0, Date.now())) await syncOne(p);
+    for (const p of all(`SELECT * FROM posts WHERE remote_id IS NOT NULL AND status='scheduled' AND (? OR scheduled_at<?)`, everything ? 1 : 0, Date.now())) {
+      // Một bài hỏi bị lỗi thì vẫn hỏi tiếp các bài khác, và ghi rõ để người dùng thấy.
+      try { await syncOne(p); }
+      catch (e) { failed = e; exec('UPDATE posts SET error=? WHERE id=?', 'Chưa hỏi được kết quả: ' + e.message, p.id); }
+    }
+    if (failed && everything) throw new Bad(failed.message, 502);
   } finally { syncing = false; }
 }
-setInterval(() => sync(false).catch((e) => console.error('Cập nhật lỗi:', e.message)), 60e3).unref();
+setInterval(() => sync(false).catch((e) => console.error('Cập nhật lỗi:', e.message)), Number(process.env.SYNC_MS ?? 20e3)).unref();
 
 async function recall(id) {
   const p = need(one('SELECT * FROM posts WHERE id=?', id), 'Không tìm thấy bài');

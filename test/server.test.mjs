@@ -2,10 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import { fakeZernio } from './fake-zernio.mjs';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lich-')), z = await fakeZernio();
-Object.assign(process.env, { DATA_DIR: dir, PORT: '4399', ZERNIO_BASE: z.url, NO_OPEN: '1', PYTHON: process.execPath, NGHE_SCRIPT: path.join(import.meta.dirname, 'fake-nghe.mjs') });
+Object.assign(process.env, { DATA_DIR: dir, PORT: '4399', ZERNIO_BASE: z.url, NO_OPEN: '1', SYNC_MS: '200', PYTHON: process.execPath, NGHE_SCRIPT: path.join(import.meta.dirname, 'fake-nghe.mjs') });
 const { server } = await import('../server.mjs');
 const U = 'http://127.0.0.1:4399', H = { 'X-Lich': '1' };
 const post = async (p, b = {}) => { const r = await fetch(U + p, { method: 'POST', headers: H, body: JSON.stringify(b) }); return { code: r.status, ...(await r.json()) }; };
@@ -69,6 +70,16 @@ test('toàn bộ luồng', async (t) => {
     const [a, b] = [...z.posts.values()]; Object.assign(a.platforms[0], { status: 'published', platformPostUrl: 'https://www.tiktok.com/x' }); Object.assign(b.platforms[0], { status: 'failed', error: 'loi' });
     await post('/api/sync'); const st = (await state()).posts.map((p) => p.status);
     assert.ok(st.includes('published') && st.includes('rejected'));
+  });
+  await t.test('tới giờ thì tự cập nhật, một bài lỗi không chặn bài khác', async () => {
+    const db = new DatabaseSync(path.join(dir, 'lich.db')), v = db.prepare('SELECT id FROM videos LIMIT 1').get().id;
+    z.posts.set('ok1', { id: 'ok1', platforms: [{ status: 'published', platformPostUrl: 'https://www.tiktok.com/y' }] }); z.posts.set('hong', { id: 'hong', broken: true });
+    const add = db.prepare(`INSERT INTO posts(video_id,channel_id,ord,status,remote_id,scheduled_at) VALUES(?,1,?,'scheduled',?,?)`);
+    const bad = Number(add.run(v, 98, 'hong', Date.now() - 1000).lastInsertRowid), good = Number(add.run(v, 99, 'ok1', Date.now() - 1000).lastInsertRowid);
+    let s; for (let i = 0; i < 40; i++) { await new Promise((r) => setTimeout(r, 50)); s = await state(); if (s.posts.find((p) => p.id === good).status === 'published') break; }
+    assert.equal(s.posts.find((p) => p.id === good).status, 'published');
+    assert.match(s.posts.find((p) => p.id === bad).error, /Chưa hỏi được kết quả/);
+    db.exec(`DELETE FROM posts WHERE id IN (${bad},${good})`); db.close();
   });
   await t.test('hẹn tay: xuất video đánh số kèm caption', async () => {
     const r = await post('/api/export', { channel_id: 1 }); assert.ok(r.count >= 1);

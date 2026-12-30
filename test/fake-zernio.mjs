@@ -23,6 +23,7 @@ export function fakeZernio(port = 0) {
     }
     const p = f.posts.get(q.url.split('/')[2]); if (!p) return out(404, { error: { code: 'post_not_found', message: 'Post not found.' } });
     if (q.method === 'DELETE') { f.posts.delete(p.id); return out(200, { id: p.id, deleted: true }); }
+    if (p.broken) return out(500, { error: { code: 'internal', message: 'loi may chu' } });
     out(200, p);
   });
   return new Promise((ok) => srv.listen(port, '127.0.0.1', () => ok(Object.assign(f, { srv, url: `http://127.0.0.1:${srv.address().port}` }))));
