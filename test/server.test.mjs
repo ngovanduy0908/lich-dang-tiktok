@@ -21,6 +21,10 @@ test('toàn bộ luồng', async (t) => {
   await t.test('website khác không gọi được', async () => {
     assert.equal((await fetch(U + '/api/posts/delete', { method: 'POST', body: '{}' })).status, 403);
   });
+  await t.test('chỉ mở link TikTok và Zernio ra trình duyệt', async () => {
+    assert.equal((await post('/api/open', { url: 'https://www.tiktok.com/tiktokstudio/upload' })).code, 200);
+    for (const url of ['https://xautiktok.com', 'http://tiktok.com', 'file:///C:/x.exe', 'calc']) assert.equal((await post('/api/open', { url })).code, 400);
+  });
   const clips = [1, 2, 3, 4, 5].map(clip);
   await t.test('nhận video, tự điền caption, bỏ video trùng', async () => {
     for (const [i, b] of clips.entries()) assert.equal((await put(b, { name: `${i}.mp4`, channels: i % 2 ? 2 : 1, ord: i + 1 })).created, 1);

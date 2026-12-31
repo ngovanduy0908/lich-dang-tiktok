@@ -33,7 +33,7 @@ const keep = (o) => localStorage.setItem('lich', JSON.stringify(Object.assign(me
 
 function toast(msg, bad) { const t = h('div', { class: 'toast' + (bad ? ' bad' : '') }, msg); $('#toasts').append(t); setTimeout(() => t.remove(), bad ? 9000 : 4000); }
 async function call(method, url, body) {
-  const r = await fetch(url, { method, headers: { 'X-Lich': '1', 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) }).catch(() => { throw new Error('Mất kết nối với web. Hãy mở lại file chay-web.bat.'); });
+  const r = await fetch(url, { method, headers: { 'X-Lich': '1', 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) }).catch(() => { throw new Error('Mất kết nối với web. Hãy đóng rồi mở lại app.'); });
   const j = await r.json(); if (!r.ok) throw new Error(j.error); return j;
 }
 /** Gọi API, báo kết quả rồi tải lại màn hình. */
@@ -279,6 +279,10 @@ const isFiles = (e) => e.dataTransfer?.types.includes('Files');
 addEventListener('dragover', (e) => { if (isFiles(e)) { e.preventDefault(); $('.drop')?.classList.add('over'); } });
 addEventListener('dragleave', (e) => { if (!e.relatedTarget) $('.drop')?.classList.remove('over'); });
 addEventListener('drop', async (e) => { if (!isFiles(e)) return; e.preventDefault(); $('.drop')?.classList.remove('over'); const f = await filesFrom(e.dataTransfer); if (tab !== 'videos') go('videos'); addFiles(f); });
+if (new URLSearchParams(location.search).has('app')) addEventListener('click', (e) => {
+  const a = e.target.closest?.('a[target=_blank]'); if (!a) return;
+  e.preventDefault(); call('POST', '/api/open', { url: a.href }).catch((x) => toast(x.message, true));
+});
 addEventListener('beforeunload', (e) => { if (up) e.preventDefault(); });
 // Tự làm mới khi không ai đang gõ, kéo hoặc mở hộp thoại.
 let last = 0;

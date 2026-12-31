@@ -12,7 +12,8 @@ import { Listener, detect } from './lib/nhan.mjs';
 import { makeCaption } from './lib/caption.mjs';
 import { autoSchedule, dayOf, timeOf } from './lib/time.mjs';
 
-const run = promisify(execFile);
+const exec0 = promisify(execFile);
+const run = (cmd, args) => exec0(cmd, args, { windowsHide: true }); // không nháy cửa sổ đen khi chạy dưới dạng app
 const ROOT = import.meta.dirname;
 const DATA = process.env.DATA_DIR ?? path.join(ROOT, 'data');
 const PORT = Number(process.env.PORT ?? 4321);
@@ -302,6 +303,12 @@ const api = {
     if (!process.env.NO_OPEN && process.platform === 'win32') execFile('explorer.exe', [dir], () => {});
     return { count: rows.length, dir };
   },
+  // Trong app, link ngoài mở bằng trình duyệt thường vì ở đó người dùng đã đăng nhập sẵn.
+  'POST /api/open': (b) => {
+    let u; try { u = new URL(b.url); } catch { throw new Bad('Link không hợp lệ'); }
+    if (u.protocol !== 'https:' || !/^(.+\.)?(tiktok|zernio)\.com$/.test(u.hostname)) throw new Bad('Link không được phép mở');
+    if (!process.env.NO_OPEN) execFile('explorer.exe', [u.href], () => {});
+  },
   'POST /api/posts/resolve': (b) => { // người dùng đã tự xem trên Zernio và thấy không có bài
     for (const id of idsOf(b)) exec(`UPDATE posts SET status='draft',body=NULL,error=NULL WHERE id=? AND status='unknown'`, id);
   },
@@ -339,7 +346,7 @@ const api = {
   'GET /api/accounts': async () => ({ accounts: await zernio.accounts() }),
 };
 
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.jpg': 'image/jpeg', '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm' };
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.jpg': 'image/jpeg', '.png': 'image/png', '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm' };
 function sendFile(req, res, file) {
   let st; try { st = fs.statSync(file); } catch { res.writeHead(404).end(); return; }
   const type = MIME[path.extname(file)] ?? 'application/octet-stream';
@@ -370,7 +377,7 @@ export const server = http.createServer(async (req, res) => {
       const v = need(one('SELECT * FROM videos WHERE id=?', Number(media[2])), 'Không tìm thấy video');
       return sendFile(req, res, media[1] === 'video' ? path.join(VIDEOS, v.file) : path.join(THUMBS, v.id + '.jpg'));
     }
-    const page = { '/': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css' }[u.pathname];
+    const page = { '/': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css', '/icon.png': 'icon.png' }[u.pathname];
     if (req.method === 'GET' && page) return sendFile(req, res, path.join(ROOT, 'public', page));
     throw new Bad('Không tìm thấy', 404);
   } catch (e) {

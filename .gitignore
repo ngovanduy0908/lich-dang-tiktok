@@ -6,6 +6,7 @@ data/
 *.mp4
 *.mov
 *.webm
+*.exe
 node_modules/
 __pycache__/
 .claude/

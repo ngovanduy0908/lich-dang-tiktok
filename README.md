@@ -6,7 +6,11 @@ Web chạy trên máy cá nhân: thả nhiều video vào, web tự nghe lời t
 
 Cần có sẵn: Node.js 24 trở lên, ffmpeg, Python 3 với `faster-whisper`. Không cần `npm install`.
 
-Bấm đúp `chay-web.bat`, hoặc:
+Bấm đúp `dong-goi.bat` một lần để tạo app và đặt icon ra desktop. Từ đó chỉ cần bấm icon **Lịch đăng TikTok**. App mở máy chủ ẩn, hiện cửa sổ riêng và tự tắt máy chủ khi đóng cửa sổ (nếu đang gửi bài hoặc viết caption thì làm xong mới tắt).
+
+Đừng di chuyển thư mục code sau khi tạo icon; nếu có, chạy lại `dong-goi.bat`. Nhật ký lỗi nằm ở `data/app.log`.
+
+Muốn chạy trong trình duyệt thì bấm đúp `chay-web.bat`, hoặc:
 
 ```
 npm start
@@ -50,3 +54,4 @@ Bài thử dùng Zernio và bộ nghe giả lập, không đăng gì lên TikTok
 | `lib/time.mjs` | Tự xếp lịch theo khung giờ |
 | `lib/zernio.mjs` | Kết nối Zernio |
 | `public/` | Giao diện |
+| `app/` | Chương trình mở app, icon |
