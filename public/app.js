@@ -131,7 +131,16 @@ function videosView() {
       has('scheduled', 'rejected', 'manual') && h('button', { onclick: () => act('/api/posts/recall', { ids }, 'Đã hủy lịch, bài về lại Nháp.') }, 'Hủy lịch'),
       filter === 'sent' && S.hasKey && h('button', { onclick: () => act('/api/sync', {}, 'Đã cập nhật.') }, 'Cập nhật kết quả'),
       has('draft', 'failed', 'published', 'manual') && h('button', { class: 'bad', onclick: () => deleteDlg(ids) }, 'Xóa'))),
-    list.length ? list.map(postRow) : h('div', { class: 'empty' }, filter === 'todo' ? 'Chưa có video nào cần làm. Kéo video vào ô phía trên để bắt đầu.' : 'Chưa có bài nào ở mục này.')];
+    list.length ? list.map(rowOf) : h('div', { class: 'empty' }, filter === 'todo' ? 'Chưa có video nào cần làm. Kéo video vào ô phía trên để bắt đầu.' : 'Chưa có bài nào ở mục này.')];
+}
+/** Giữ nguyên hàng không đổi để trang không nháy và không nhảy lên đầu; hàng vừa bị chạm vào luôn được dựng lại theo dữ liệu thật. */
+const rows = new Map();
+function rowOf(p) {
+  const key = JSON.stringify([p, sel.has(p.id), pending.get(p.id), pendingCap.get(p.id), movable(p), due(p), S.channels, S.products.map((x) => [x.id, x.name, x.kind])]);
+  const old = rows.get(p.id); if (old?.key === key) return old.el;
+  const el = postRow(p), row = { key, el }; rows.set(p.id, row);
+  for (const t of ['input', 'change']) el.addEventListener(t, () => { row.key = null; }, true);
+  return el;
 }
 function postRow(p) {
   const ed = EDIT.includes(p.status), mv = movable(p); if (!mv) { pending.delete(p.id); pendingCap.delete(p.id); }
@@ -161,7 +170,7 @@ function postRow(p) {
     cnt.textContent = `${e.target.value.length}/2200`; if (!mv) return;
     e.target.value === p.caption ? pendingCap.delete(p.id) : pendingCap.set(p.id, e.target.value); saveCap.hidden = !pendingCap.has(p.id);
   };
-  return h('article', { class: 'post' + (sel.has(p.id) ? ' sel' : '') },
+  return h('article', { class: 'post' + (sel.has(p.id) ? ' sel' : ''), 'data-id': p.id },
     h('input', { type: 'checkbox', checked: sel.has(p.id), 'aria-label': 'Chọn ' + p.name, onchange: (e) => { e.target.checked ? sel.add(p.id) : sel.delete(p.id); render(); } }),
     h('button', { class: 'thumb', style: thumb(p), 'aria-label': 'Xem ' + p.name, onclick: () => preview(p) }, h('span', {}, Math.round(p.duration) + 's')),
     h('div', {}, h('textarea', { rows: 4, maxLength: 2200, value: text, disabled: !ed && !mv, 'aria-label': 'Caption', placeholder: p.auto ? 'Đang nghe video để viết caption…' : 'Caption và hashtag', oninput: typed, onchange: (e) => { if (!mv) upd({ caption: e.target.value }); } }),
@@ -319,7 +328,28 @@ const VIEWS = { videos: videosView, calendar: calendarView, manual: manualView, 
 function render() {
   if (!VIEWS[tab]) tab = 'videos';
   for (const b of $('#tabs').children) { b.classList.toggle('on', b.dataset.tab === tab); b.setAttribute('aria-current', b.dataset.tab === tab ? 'page' : 'false'); }
-  $('#main').replaceChildren(...VIEWS[tab]().flat(3).filter(Boolean));
+  const main = $('#main'), view = tab === 'videos' ? tab + filter : tab, same = view === shown, y = scrollY, back = same && focusMark(main), side = same ? ['.week', '.waiting'].map((q) => [q, $(q, main)?.scrollLeft]) : [];
+  const next = VIEWS[tab]().flat(3).filter(Boolean), stay = new Set(next);
+  // Thêm phần mới trước, bỏ phần cũ sau: trang không bao giờ bị ngắn đi giữa chừng nên không mất chỗ đang cuộn.
+  let at = main.firstChild;
+  for (const n of next) { while (at && at !== n && !stay.has(at)) at = at.nextSibling; if (at === n) at = at.nextSibling; else main.insertBefore(n, at); }
+  for (const n of [...main.childNodes]) if (!stay.has(n)) n.remove();
+  shown = view; if (rows.size > S.posts.length) { const ids = new Set(S.posts.map((p) => p.id)); for (const id of rows.keys()) if (!ids.has(id)) rows.delete(id); }
+  for (const [q, x] of side) if (x && $(q, main)) $(q, main).scrollLeft = x;
+  if (back) back(); if (same) { if (scrollY !== y) scrollTo(0, y); } else if (tab !== lastTab) scrollTo(0, 0);
+  lastTab = tab;
+}
+let shown = null, lastTab = null;
+/** Nhớ ô chọn hoặc nút đang dùng để trả con trỏ bàn phím về đúng chỗ sau khi vẽ lại. */
+function focusMark(main) {
+  const a = document.activeElement; if (!main.contains(a) || !a.matches('select,button,input[type=checkbox]')) return null;
+  const all = (el) => [...el.querySelectorAll('select,button,input[type=checkbox]')], name = (el) => el.getAttribute('aria-label') ?? el.textContent;
+  const id = a.closest('.post')?.dataset.id, i = all(main).indexOf(a), key = name(a);
+  return () => {
+    if (a.isConnected) return;
+    const post = id && main.querySelector(`.post[data-id="${id}"]`), el = id ? post && all(post).find((x) => name(x) === key) : all(main)[i];
+    if (el && el.tagName === a.tagName) el.focus({ preventScroll: true });
+  };
 }
 function go(t) { tab = t; history.replaceState(null, '', '#' + t); render(); if (t === 'settings' && S.hasKey && !accounts) call('GET', '/api/accounts').then((r) => { accounts = r.accounts; if (tab === 'settings') render(); }).catch((e) => toast(e.message, true)); }
 $('#tabs').onclick = (e) => { if (e.target.dataset.tab) go(e.target.dataset.tab); };
@@ -336,7 +366,7 @@ addEventListener('beforeunload', (e) => { if (up) e.preventDefault(); });
 // Tự làm mới khi không ai đang gõ, kéo hoặc mở hộp thoại.
 let last = 0;
 setInterval(() => {
-  const busy = up || dragId || $('#dlg').open || document.activeElement?.matches('input:not([type=checkbox]),textarea,select') || ['products', 'settings'].includes(tab);
+  const busy = up || dragId || $('#dlg').open || document.activeElement?.matches('input:not([type=checkbox]),textarea,select:not(.post select)') || ['products', 'settings'].includes(tab);
   if (!busy && Date.now() - last > (S.sending || S.posts.some((p) => p.auto) ? 2000 : S.posts.some(due) ? 5000 : 20000)) { last = Date.now(); refresh().catch(() => {}); }
 }, 1000);
 refresh().then(() => go(tab)).catch((e) => toast(e.message, true));
