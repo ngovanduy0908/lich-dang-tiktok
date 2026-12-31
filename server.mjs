@@ -146,6 +146,15 @@ async function pump() {
   }
   working = null;
 }
+const tiktokLeg = (accountId, options) => ({ platform: 'tiktok', accountId, platformOptions: {
+  privacyLevel: 'PUBLIC_TO_EVERYONE', allowComment: options.comment, allowDuet: options.duet, allowStitch: options.stitch,
+  videoMadeWithAi: options.ai, commercialContentType: options.commercial, contentPreviewConfirmed: true, expressConsentGiven: true } });
+function sendOptions(b) {
+  if (b.consent !== true) throw new Bad('Bạn cần xác nhận trước khi gửi');
+  const o = b.options ?? {};
+  if (!['none', 'brand_organic', 'brand_content'].includes(o.commercial)) throw new Bad('Khai báo quảng bá không hợp lệ');
+  return { comment: !!o.comment, duet: !!o.duet, stitch: !!o.stitch, ai: !!o.ai, commercial: o.commercial };
+}
 async function sendOne({ id, options }) {
   let p = one('SELECT p.*,c.account_id FROM posts p JOIN channels c ON c.id=p.channel_id WHERE p.id=?', id);
   try {
@@ -164,9 +173,7 @@ async function sendOne({ id, options }) {
       if (p.scheduled_at < Date.now() + 2 * 60e3) throw new Bad('Tải lên xong thì đã sát giờ đăng, hãy chọn giờ khác');
       const body = JSON.stringify({
         content: p.caption, mediaItems: [{ type: 'video', url }], scheduledFor: new Date(p.scheduled_at).toISOString(), timezone: 'Asia/Ho_Chi_Minh',
-        platforms: [{ platform: 'tiktok', accountId: p.account_id, platformOptions: {
-          privacyLevel: 'PUBLIC_TO_EVERYONE', allowComment: options.comment, allowDuet: options.duet, allowStitch: options.stitch,
-          videoMadeWithAi: options.ai, commercialContentType: options.commercial, contentPreviewConfirmed: true, expressConsentGiven: true } }],
+        platforms: [tiktokLeg(p.account_id, options)],
       });
       exec('UPDATE posts SET body=?,idem_key=?,body_at=? WHERE id=?', body, crypto.randomUUID(), Date.now(), id);
       p = one('SELECT * FROM posts WHERE id=?', id);
@@ -256,6 +263,38 @@ async function recaption(id, text) {
   exec('UPDATE posts SET caption=?,error=NULL WHERE id=?', caption, id);
 }
 
+async function rechannel(id, cid, b) {
+  const p = need(one('SELECT * FROM posts WHERE id=?', id), 'Không tìm thấy bài');
+  const c = need(one('SELECT * FROM channels WHERE id=?', cid), 'Không tìm thấy kênh');
+  if (p.status !== 'scheduled') throw new Bad('Chỉ đổi kênh ở đây được cho bài đã hẹn', 409);
+  if (p.channel_id === cid) throw new Bad('Bài đang ở kênh này rồi');
+  if (p.scheduled_at < Date.now() + 2 * 60e3) throw new Bad('Bài này sắp đăng hoặc đang đăng nên không đổi kênh được nữa', 409);
+  if (one('SELECT 1 FROM posts WHERE video_id=? AND channel_id=? AND id<>?', p.video_id, cid, id)) throw new Bad(`${c.name} đã có video này rồi`, 409);
+  if (one('SELECT 1 FROM posts WHERE channel_id=? AND scheduled_at=? AND id<>?', cid, p.scheduled_at, id)) throw new Bad(`${c.name} đã có bài đúng giờ này. Hãy đổi giờ trước rồi chuyển kênh.`, 409);
+  if (!c.account_id) { // Zernio không đăng được lên kênh này nên phải bỏ lịch bên đó
+    if (b.unschedule !== true) throw new Bad(`${c.name} chưa nối Zernio`);
+    await recall(id);
+    exec('UPDATE posts SET channel_id=? WHERE id=?', cid, id);
+    return { scheduled: false };
+  }
+  const leg = tiktokLeg(c.account_id, sendOptions(b));
+  let r;
+  try { r = await zernio.updatePost(p.remote_id, { platforms: [leg], scheduledFor: new Date(p.scheduled_at).toISOString(), timezone: 'Asia/Ho_Chi_Minh' }); }
+  catch (e) {
+    if (!e.ambiguous) throw new Bad('Không đổi được kênh: ' + e.message, 502);
+    try { r = await zernio.getPost(p.remote_id); } catch { throw new Bad('Mất kết nối khi đổi kênh, chưa chắc Zernio đã đổi. Hãy mở Zernio xem bài đang ở kênh nào.', 502); }
+  }
+  const accs = (r.platforms ?? []).map((x) => x.accountId);
+  if (!accs.includes(c.account_id)) throw new Bad('Zernio chưa nhận kênh mới, hãy thử lại', 502);
+  if (accs.length > 1) { // bài đang nằm ở cả hai kênh: hủy hẳn để không đăng nhầm
+    await recall(id);
+    exec('UPDATE posts SET channel_id=? WHERE id=?', cid, id);
+    return { scheduled: false };
+  }
+  exec('UPDATE posts SET channel_id=?,error=NULL WHERE id=?', cid, id);
+  return { scheduled: true };
+}
+
 async function recall(id) {
   const p = need(one('SELECT * FROM posts WHERE id=?', id), 'Không tìm thấy bài');
   if (p.status === 'manual') { exec(`UPDATE posts SET status='draft' WHERE id=?`, id); return; }
@@ -322,14 +361,10 @@ const api = {
     tx(() => rows.forEach((p) => exec('DELETE FROM posts WHERE id=?', p.id)));
     new Set(rows.map((p) => p.video_id)).forEach(cleanupVideo);
   },
-  'POST /api/posts/send': (b) => {
-    if (b.consent !== true) throw new Bad('Bạn cần xác nhận trước khi gửi');
-    const o = b.options ?? {};
-    if (!['none', 'brand_organic', 'brand_content'].includes(o.commercial)) throw new Bad('Khai báo quảng bá không hợp lệ');
-    return enqueue(idsOf(b), { comment: !!o.comment, duet: !!o.duet, stitch: !!o.stitch, ai: !!o.ai, commercial: o.commercial });
-  },
+  'POST /api/posts/send': (b) => { const o = sendOptions(b); return enqueue(idsOf(b), o); },
   'POST /api/posts/reschedule': (b) => reschedule(Number(b.id), Number(b.scheduled_at)),
   'POST /api/posts/recaption': (b) => recaption(Number(b.id), b.caption),
+  'POST /api/posts/rechannel': (b) => rechannel(Number(b.id), Number(b.channel_id), b),
   'POST /api/posts/recall': async (b) => { for (const id of idsOf(b)) await recall(id); },
   'POST /api/posts/manual': (b) => tx(() => { // người dùng đã tự hẹn bài này trên TikTok Studio
     for (const id of idsOf(b)) { const p = editable(id); if (!p.scheduled_at) throw new Bad('Bài chưa có giờ đăng'); exec(`UPDATE posts SET status='manual',error=NULL WHERE id=?`, id); }

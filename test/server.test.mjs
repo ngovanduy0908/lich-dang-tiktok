@@ -91,6 +91,23 @@ test('toàn bộ luồng', async (t) => {
     const n = z.posts.size; await post('/api/posts/recall', { ids: [ids[0]] });
     assert.equal(z.posts.size, n - 1); assert.equal((await state()).posts[0].status, 'draft');
   });
+  await t.test('đổi kênh bài đã hẹn, không bao giờ để bài nằm ở hai kênh', async () => {
+    const at = async (i) => (await state()).posts[i], p = await at(1), n = z.posts.size, up = z.uploads;
+    const go = (o) => post('/api/posts/rechannel', { id: ids[1], ...o }), rem = () => [...z.posts.values()].find((x) => x.content === p.caption);
+    assert.equal(p.channel_id, 2); assert.equal((await go({ channel_id: 1 })).code, 400); assert.equal((await go({ channel_id: 2, ...opts })).code, 400); assert.equal((await go({ channel_id: 99, ...opts })).code, 404);
+    assert.equal((await at(1)).channel_id, 2);
+    const r = await go({ channel_id: 1, ...opts }); assert.equal(r.code, 200); assert.equal(r.scheduled, true);
+    assert.deepEqual(rem().platforms.map((x) => x.accountId), ['a1']); assert.equal(Date.parse(rem().scheduledFor), p.scheduled_at); assert.equal(rem().options.commercialContentType, opts.options.commercial);
+    assert.deepEqual([(await at(1)).channel_id, (await at(1)).status, (await at(1)).scheduled_at], [1, 'scheduled', p.scheduled_at]); assert.equal(z.posts.size, n); assert.equal(z.uploads, up);
+    z.lostNext = true; assert.equal((await go({ channel_id: 2, ...opts })).code, 502); assert.equal((await at(1)).channel_id, 1);
+    z.dropNext = true; assert.equal((await go({ channel_id: 2, ...opts })).code, 200); assert.equal((await at(1)).channel_id, 2);
+    z.mergeNext = true; assert.equal((await go({ channel_id: 1, ...opts })).scheduled, false); assert.equal(z.posts.size, n - 1); assert.deepEqual([(await at(1)).channel_id, (await at(1)).status], [1, 'draft']);
+    await post('/api/posts/send', { ids: [ids[1]], ...opts }); assert.equal((await idle()).posts[1].status, 'scheduled');
+    await post('/api/channels/save', { name: 'Chưa nối', color: '#111111', slots: ['09:00'] }); const c3 = (await state()).channels.at(-1).id;
+    assert.equal((await go({ channel_id: c3, ...opts })).code, 400); assert.equal(z.posts.size, n);
+    assert.equal((await go({ channel_id: c3, unschedule: true })).scheduled, false);
+    const e = await at(1); assert.deepEqual([e.channel_id, e.status, e.scheduled_at], [c3, 'draft', p.scheduled_at]); assert.equal(z.posts.size, n - 1);
+  });
   await t.test('cập nhật bài đã đăng và bài lỗi', async () => {
     const [a, b] = [...z.posts.values()]; Object.assign(a.platforms[0], { status: 'published', platformPostUrl: 'https://www.tiktok.com/x' }); Object.assign(b.platforms[0], { status: 'failed', error: 'loi' });
     await post('/api/sync'); const st = (await state()).posts.map((p) => p.status);

@@ -167,7 +167,7 @@ function postRow(p) {
     h('div', {}, h('textarea', { rows: 4, maxLength: 2200, value: text, disabled: !ed && !mv, 'aria-label': 'Caption', placeholder: p.auto ? 'Đang nghe video để viết caption…' : 'Caption và hashtag', oninput: typed, onchange: (e) => { if (!mv) upd({ caption: e.target.value }); } }),
       h('div', { class: 'row', style: 'justify-content:space-between' }, h('span', { class: 'small mute' }, p.name), cnt), saveCap),
     h('div', { class: 'stack' },
-      h('select', { disabled: !ed, 'aria-label': 'Kênh', onchange: (e) => upd({ channel_id: Number(e.target.value) }) }, S.channels.map((c) => h('option', { value: c.id, selected: c.id === p.channel_id }, c.name))),
+      h('select', { disabled: !ed && !mv, 'aria-label': 'Kênh', onchange: (e) => { const cid = Number(e.target.value); mv ? cid !== p.channel_id && channelDlg(p, chan(cid)) : upd({ channel_id: cid }); } }, S.channels.map((c) => h('option', { value: c.id, selected: c.id === p.channel_id }, c.name))),
       h('select', { disabled: !ed, 'aria-label': 'Sản phẩm', onchange: (e) => upd({ product_id: Number(e.target.value) || null }) }, h('option', { value: '' }, 'Chưa chọn sản phẩm'), S.products.map((x) => h('option', { value: x.id, selected: x.id === p.product_id }, x.name)))),
     h('div', { class: 'stack' }, d, t, mv && save, h('span', { class: 'tag ' + (p.auto ? 'sending' : p.status) }, label(p)), p.error && h('span', { class: 'small err' }, p.error),
       EDIT.includes(p.status) && !p.auto && S.products.find((x) => x.id === p.product_id)?.kind === 'music' && h('span', { class: 'small mute' }, 'Chỉ có nhạc. Nếu là video sản phẩm, hãy chọn lại sản phẩm.'),
@@ -195,22 +195,45 @@ function resolveDlg(p) {
     h('p', {}, 'Nếu bạn đã mở Zernio và chắc chắn không có bài này, hãy đưa bài về Nháp.'),
     h('div', { class: 'row' }, h('button', { class: 'main', onclick: () => { closeDlg(); sendDlg([p]); } }, 'Gửi lại an toàn'), h('button', { onclick: () => { closeDlg(); act('/api/posts/resolve', { ids: [p.id] }, 'Đã đưa về Nháp.'); } }, 'Không có, đưa về Nháp'), cancelBtn()));
 }
-function sendDlg(posts) {
-  const auto = posts.filter((p) => chan(p.channel_id).account_id), man = posts.length - auto.length;
-  if (!auto.length) return dialog(h('h2', {}, 'Các kênh này chưa nối Zernio'), h('p', {}, 'Nối kênh ở mục Kênh để web tự đăng, hoặc dùng mục Hẹn tay.'), h('div', { class: 'row' }, h('button', { class: 'main', onclick: () => { closeDlg(); go('settings'); } }, 'Nối kênh'), h('button', { onclick: () => { closeDlg(); go('manual'); } }, 'Hẹn tay'), cancelBtn()));
+/** Các lựa chọn TikTok bắt buộc người đăng tự xác nhận. read() trả null nếu còn thiếu. */
+function sendForm() {
   const box = (on = false) => h('input', { type: 'checkbox', checked: on });
   const o = { comment: box(memo.comment), duet: box(memo.duet), stitch: box(memo.stitch), ai: box() }, ok = box();
   const com = h('select', {}, h('option', { value: '' }, 'Hãy chọn'), h('option', { value: 'none' }, 'Không quảng bá'), h('option', { value: 'brand_organic' }, 'Quảng bá cho chính tôi'), h('option', { value: 'brand_content' }, 'Quảng bá cho bên khác, có hoa hồng hoặc trả phí'));
+  const el = h('div', { class: 'stack' }, h('label', { class: 'c' }, o.comment, 'Cho phép bình luận'), h('label', { class: 'c' }, o.duet, 'Cho phép Duet'), h('label', { class: 'c' }, o.stitch, 'Cho phép Stitch'), h('label', { class: 'c' }, o.ai, 'Video có nội dung do AI tạo'),
+    h('label', { class: 'f' }, 'Nội dung quảng bá', com),
+    h('label', { class: 'c' }, ok, h('span', {}, 'Tôi đã xem các video này, đồng ý gửi lên TikTok và đồng ý với ', h('a', { href: 'https://www.tiktok.com/legal/page/global/music-usage-confirmation/en', target: '_blank', rel: 'noopener' }, 'Xác nhận sử dụng nhạc'), ' của TikTok.')));
+  const read = () => {
+    if (!com.value) return toast('Hãy chọn mục Nội dung quảng bá.', true), null; if (!ok.checked) return toast('Hãy đánh dấu ô đồng ý trước khi gửi.', true), null;
+    keep({ comment: o.comment.checked, duet: o.duet.checked, stitch: o.stitch.checked });
+    return { consent: true, options: { ...Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v.checked])), commercial: com.value } };
+  };
+  return { el, read };
+}
+function channelDlg(p, c) {
+  const from = chan(p.channel_id), at = `${hm(p.scheduled_at)} ngày ${dm(day(p.scheduled_at))}`, f = c.account_id && sendForm();
+  const run = async () => {
+    const extra = f ? f.read() : { unschedule: true }; if (!extra) return;
+    closeDlg();
+    await act('/api/posts/rechannel', { id: p.id, channel_id: c.id, ...extra }, (r) => r.scheduled ? `Đã chuyển sang ${c.name}, giờ đăng giữ nguyên.` : `Đã hủy lịch và chuyển sang ${c.name}. Bài nằm ở mục Cần làm.`);
+  };
+  const d = dialog(h('h2', {}, `Chuyển từ ${from.name} sang ${c.name}?`),
+    h('p', {}, f ? `Bài sẽ đăng lên @${c.username} lúc ${at}, không đăng lên ${from.name} nữa.` : `${c.name} chưa nối Zernio nên web không tự đăng được. Nếu chuyển, lịch ở ${from.name} bị hủy, bài về mục Cần làm của ${c.name} và giữ giờ ${at}.`),
+    f ? h('p', { class: 'mute' }, 'Zernio cần bạn chọn lại các mục này khi đổi kênh.') : h('p', { class: 'mute' }, 'Sau đó bạn nối kênh ở mục Kênh rồi gửi lịch, hoặc đăng qua mục Hẹn tay.'),
+    f && f.el, h('div', { class: 'row', style: 'margin-top:16px' }, h('button', { class: 'main', onclick: run }, f ? 'Chuyển kênh' : 'Hủy lịch và chuyển'), h('button', { onclick: closeDlg }, 'Giữ kênh cũ')));
+  d.onclose = () => { d.replaceChildren(); render(); }; // trả ô chọn về kênh thật
+}
+function sendDlg(posts) {
+  const auto = posts.filter((p) => chan(p.channel_id).account_id), man = posts.length - auto.length;
+  if (!auto.length) return dialog(h('h2', {}, 'Các kênh này chưa nối Zernio'), h('p', {}, 'Nối kênh ở mục Kênh để web tự đăng, hoặc dùng mục Hẹn tay.'), h('div', { class: 'row' }, h('button', { class: 'main', onclick: () => { closeDlg(); go('settings'); } }, 'Nối kênh'), h('button', { onclick: () => { closeDlg(); go('manual'); } }, 'Hẹn tay'), cancelBtn()));
+  const f = sendForm();
   dialog(h('h2', {}, `Gửi ${auto.length} bài để tự đăng công khai`),
     h('ul', {}, S.channels.filter((c) => auto.some((p) => p.channel_id === c.id)).map((c) => h('li', {}, `${c.name} (@${c.username}): ${auto.filter((p) => p.channel_id === c.id).length} bài`))),
     man > 0 && h('p', { class: 'mute' }, `${man} bài thuộc kênh chưa nối sẽ được bỏ qua, hãy làm ở mục Hẹn tay.`),
-    h('div', { class: 'stack' }, h('label', { class: 'c' }, o.comment, 'Cho phép bình luận'), h('label', { class: 'c' }, o.duet, 'Cho phép Duet'), h('label', { class: 'c' }, o.stitch, 'Cho phép Stitch'), h('label', { class: 'c' }, o.ai, 'Video có nội dung do AI tạo'),
-      h('label', { class: 'f' }, 'Nội dung quảng bá', com),
-      h('label', { class: 'c' }, ok, h('span', {}, 'Tôi đã xem các video này, đồng ý gửi lên TikTok và đồng ý với ', h('a', { href: 'https://www.tiktok.com/legal/page/global/music-usage-confirmation/en', target: '_blank', rel: 'noopener' }, 'Xác nhận sử dụng nhạc'), ' của TikTok.'))),
+    f.el,
     h('div', { class: 'row', style: 'margin-top:16px' }, h('button', { class: 'main', onclick: async () => {
-      if (!com.value) return toast('Hãy chọn mục Nội dung quảng bá.', true); if (!ok.checked) return toast('Hãy đánh dấu ô đồng ý trước khi gửi.', true);
-      keep({ comment: o.comment.checked, duet: o.duet.checked, stitch: o.stitch.checked }); closeDlg(); sel.clear();
-      const r = await act('/api/posts/send', { ids: auto.map((p) => p.id), consent: true, options: { ...Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v.checked])), commercial: com.value } }, (r) => r.queued ? `Đang gửi ${r.queued} bài. Hãy để web mở đến khi gửi xong.` : 'Không có bài nào được gửi.');
+      const extra = f.read(); if (!extra) return; closeDlg(); sel.clear();
+      const r = await act('/api/posts/send', { ids: auto.map((p) => p.id), ...extra }, (r) => r.queued ? `Đang gửi ${r.queued} bài. Hãy để web mở đến khi gửi xong.` : 'Không có bài nào được gửi.');
       if (r?.errors.length) toast(r.errors.slice(0, 6).join('\n'), true); } }, 'Gửi lịch'), cancelBtn()));
 }
 

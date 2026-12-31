@@ -1,7 +1,7 @@
 // Zernio giả lập để thử, không gửi gì ra ngoài.
 import http from 'node:http';
 export function fakeZernio(port = 0) {
-  const f = { posts: new Map(), keys: new Map(), uploads: 0, bytes: 0, dropNext: false, rejectNext: false };
+  const f = { posts: new Map(), keys: new Map(), made: 0, uploads: 0, bytes: 0, dropNext: false, rejectNext: false };
   const srv = http.createServer(async (q, r) => {
     const chunks = []; for await (const c of q) chunks.push(c); const raw = Buffer.concat(chunks);
     const base = `http://127.0.0.1:${srv.address().port}`, out = (c, d) => r.writeHead(c, { 'Content-Type': 'application/json' }).end(JSON.stringify(d));
@@ -16,7 +16,7 @@ export function fakeZernio(port = 0) {
       const k = q.headers['idempotency-key'], old = f.keys.get(k);
       if (old) return old.raw === raw.toString() ? out(201, old.post) : out(422, { error: { code: 'idempotency_key_reused', message: 'reused' } });
       if (f.rejectNext) { f.rejectNext = false; return out(400, { error: { code: 'invalid_field_value', message: 'Sai noi dung', issues: [] } }); }
-      const b = JSON.parse(raw), id = 'post_' + (f.posts.size + 1), post = { id, status: 'scheduled', scheduledFor: b.scheduledFor, content: b.content, body: b, platforms: [{ platform: 'tiktok', status: 'pending', scheduledFor: b.scheduledFor }] };
+      const b = JSON.parse(raw), id = 'post_' + ++f.made, post = { id, status: 'scheduled', scheduledFor: b.scheduledFor, content: b.content, body: b, platforms: [{ platform: 'tiktok', accountId: b.platforms?.[0]?.accountId, status: 'pending', scheduledFor: b.scheduledFor }] };
       f.posts.set(id, post); f.keys.set(k, { raw: raw.toString(), post });
       if (f.dropNext) { f.dropNext = false; return r.destroy(); }
       return out(201, post);
@@ -28,6 +28,11 @@ export function fakeZernio(port = 0) {
       const c = JSON.parse(raw);
       if (f.lostNext) { f.lostNext = false; return r.destroy(); } // mất mạng trước khi kịp lưu
       if (c.scheduledFor) p.scheduledFor = p.platforms[0].scheduledFor = c.scheduledFor;
+      if (c.platforms) {
+        if (c.platforms.some((x) => !x.platformOptions?.expressConsentGiven)) return out(400, { error: { code: 'invalid_field_value', message: 'consent' } });
+        const legs = c.platforms.map((x) => ({ platform: 'tiktok', accountId: x.accountId, status: 'pending', scheduledFor: p.scheduledFor }));
+        p.platforms = f.mergeNext ? [...p.platforms, ...legs] : legs; f.mergeNext = false; p.options = c.platforms[0].platformOptions;
+      }
       if ('content' in c) p.content = c.content;
       if (f.dropNext) { f.dropNext = false; return r.destroy(); }
       return out(200, p);
