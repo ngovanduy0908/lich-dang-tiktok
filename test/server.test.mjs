@@ -64,6 +64,16 @@ test('toàn bộ luồng', async (t) => {
     assert.match((await idle()).posts[3].error, /Sai noi dung/);
     await post('/api/posts/send', { ids: [ids[3]], ...opts }); assert.equal((await idle()).posts[3].status, 'scheduled');
   });
+  await t.test('đổi giờ bài đã hẹn, chặn giờ sai và giờ trùng', async () => {
+    const at = (await state()).posts[0].scheduled_at, go = (ms) => post('/api/posts/reschedule', { id: ids[0], scheduled_at: ms }), n = z.posts.size;
+    for (const ms of [Date.now() - 1000, Date.now() + 60e3, 'x']) assert.equal((await go(ms)).code, 400);
+    assert.equal((await go((await state()).posts[2].scheduled_at)).code, 409);
+    assert.equal((await go(at + 3600e3)).code, 200);
+    const caption = (await state()).posts[0].caption, remote = () => Date.parse([...z.posts.values()].find((x) => x.body.content === caption).scheduledFor);
+    assert.equal((await state()).posts[0].scheduled_at, at + 3600e3); assert.equal(remote(), at + 3600e3);
+    z.dropNext = true; assert.equal((await go(at + 7200e3)).code, 200); assert.equal((await state()).posts[0].scheduled_at, remote());
+    assert.equal(z.posts.size, n); assert.equal((await post('/api/posts/reschedule', { id: ids[4], scheduled_at: at })).code, 409);
+  });
   await t.test('bài đã hẹn không sửa/xóa được, hủy lịch thì được', async () => {
     assert.equal((await post('/api/posts/update', { ids: [ids[0]], caption: 'x' })).code, 409);
     assert.equal((await post('/api/posts/delete', { ids: [ids[0]] })).code, 409);

@@ -128,7 +128,7 @@ function enqueue(ids, options) {
     if (p.status !== 'unknown') {
       if (!p.account_id) { no('kênh chưa nối Zernio, hãy dùng mục Hẹn tay'); continue; }
       if (!p.scheduled_at) { no('chưa có giờ đăng'); continue; }
-      if (p.scheduled_at < Date.now() + 5 * 60e3) { no('giờ đăng đã qua hoặc còn dưới 5 phút'); continue; }
+      if (p.scheduled_at < Date.now() + MIN_LEAD) { no('giờ đăng đã qua hoặc còn dưới 5 phút'); continue; }
       if (p.auto) { no('web đang nghe video, chờ một chút'); continue; }
       if (!p.caption.trim()) { no('chưa có caption'); continue; }
     }
@@ -191,7 +191,11 @@ async function syncOne(p) {
     const msg = typeof leg.error === 'string' ? leg.error : leg.error?.message;
     if (leg.status === 'published') exec(`UPDATE posts SET status='published',url=?,error=NULL WHERE id=?`, leg.platformPostUrl || null, p.id);
     else if (leg.status === 'failed' || leg.status === 'cancelled') exec(`UPDATE posts SET status='rejected',error=? WHERE id=?`, msg || 'TikTok không nhận bài này', p.id);
-    else exec('UPDATE posts SET error=? WHERE id=?', leg.hold ? 'Đang bị giữ: kênh cần kiểm tra trên Zernio' : leg.deferral ? 'Đang chờ vì chạm giới hạn đăng của TikTok' : null, p.id);
+    else {
+      const at = Date.parse(leg.scheduledFor ?? r.scheduledFor); // giờ có thể đã được sửa ngay trên Zernio
+      if (Number.isFinite(at)) exec('UPDATE posts SET scheduled_at=? WHERE id=?', at, p.id);
+      exec('UPDATE posts SET error=? WHERE id=?', leg.hold ? 'Đang bị giữ: kênh cần kiểm tra trên Zernio' : leg.deferral ? 'Đang chờ vì chạm giới hạn đăng của TikTok' : null, p.id);
+    }
   } catch (e) {
     if (e.status === 404) exec(`UPDATE posts SET status='failed',remote_id=NULL,error='Bài không còn trên Zernio' WHERE id=?`, p.id);
     else throw e;
@@ -212,6 +216,26 @@ async function sync(everything) {
   } finally { syncing = false; }
 }
 setInterval(() => sync(false).catch((e) => console.error('Cập nhật lỗi:', e.message)), Number(process.env.SYNC_MS ?? 20e3)).unref();
+
+const MIN_LEAD = 5 * 60e3;
+async function reschedule(id, ms) {
+  const p = need(one('SELECT * FROM posts WHERE id=?', id), 'Không tìm thấy bài');
+  if (p.status !== 'scheduled') throw new Bad('Chỉ đổi giờ được cho bài đã hẹn', 409);
+  if (!Number.isFinite(ms)) throw new Bad('Giờ đăng không hợp lệ');
+  if (p.scheduled_at < Date.now() + 2 * 60e3) throw new Bad('Bài này sắp đăng hoặc đang đăng nên không đổi giờ được nữa', 409);
+  if (ms < Date.now() + MIN_LEAD) throw new Bad('Giờ mới phải cách hiện tại ít nhất 5 phút');
+  if (one('SELECT 1 FROM posts WHERE channel_id=? AND scheduled_at=? AND id<>?', p.channel_id, ms, id)) throw new Bad('Kênh này đã có bài đúng giờ đó', 409);
+  let r;
+  try { r = await zernio.reschedule(p.remote_id, ms); }
+  catch (e) {
+    // Mất mạng giữa chừng thì hỏi lại xem Zernio đã nhận giờ mới chưa, không đoán.
+    if (!e.ambiguous) throw new Bad('Không đổi được giờ: ' + e.message, 502);
+    try { r = await zernio.getPost(p.remote_id); } catch { throw new Bad('Mất kết nối khi đổi giờ. Hãy bấm Cập nhật kết quả để xem giờ đang hẹn.', 502); }
+  }
+  const actual = Date.parse(r.platforms?.[0]?.scheduledFor ?? r.scheduledFor);
+  if (Number.isFinite(actual)) exec('UPDATE posts SET scheduled_at=?,error=NULL WHERE id=?', actual, id);
+  if (actual !== ms) throw new Bad('Zernio chưa nhận giờ mới, hãy thử lại', 502);
+}
 
 async function recall(id) {
   const p = need(one('SELECT * FROM posts WHERE id=?', id), 'Không tìm thấy bài');
@@ -285,6 +309,7 @@ const api = {
     if (!['none', 'brand_organic', 'brand_content'].includes(o.commercial)) throw new Bad('Khai báo quảng bá không hợp lệ');
     return enqueue(idsOf(b), { comment: !!o.comment, duet: !!o.duet, stitch: !!o.stitch, ai: !!o.ai, commercial: o.commercial });
   },
+  'POST /api/posts/reschedule': (b) => reschedule(Number(b.id), Number(b.scheduled_at)),
   'POST /api/posts/recall': async (b) => { for (const id of idsOf(b)) await recall(id); },
   'POST /api/posts/manual': (b) => tx(() => { // người dùng đã tự hẹn bài này trên TikTok Studio
     for (const id of idsOf(b)) { const p = editable(id); if (!p.scheduled_at) throw new Bad('Bài chưa có giờ đăng'); exec(`UPDATE posts SET status='manual',error=NULL WHERE id=?`, id); }

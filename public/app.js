@@ -23,6 +23,10 @@ const wd = (d) => WD[new Date(d + 'T00:00:00Z').getUTCDay()];
 const ST = { draft: 'Nháp', sending: 'Đang gửi', scheduled: 'Đã hẹn', published: 'Đã đăng', failed: 'Chưa gửi được', rejected: 'Đăng lỗi', unknown: 'Chưa rõ kết quả', manual: 'Đã hẹn tay' };
 const EDIT = ['draft', 'failed'];
 // Đã tới giờ nhưng Zernio chưa xác nhận: video có thể đã hiện trên TikTok rồi.
+const pending = new Map(); // giờ mới đang chọn cho bài đã hẹn, chưa bấm Lưu
+const LEAD = 5 * 60e3;
+const movable = (p) => p.status === 'scheduled' && p.scheduled_at > Date.now() + 2 * 60e3;
+const reschedule = (p, ms) => act('/api/posts/reschedule', { id: p.id, scheduled_at: ms }, `Đã đổi sang ${hm(ms)} ngày ${dm(day(ms))}.`);
 const due = (p) => p.status === 'scheduled' && p.scheduled_at < Date.now();
 const label = (p) => (p.auto ? 'Đang viết caption' : due(p) ? 'Đang đăng, chờ xác nhận' : ST[p.status]);
 
@@ -129,11 +133,22 @@ function videosView() {
     list.length ? list.map(postRow) : h('div', { class: 'empty' }, filter === 'todo' ? 'Chưa có video nào cần làm. Kéo video vào ô phía trên để bắt đầu.' : 'Chưa có bài nào ở mục này.')];
 }
 function postRow(p) {
-  const ed = EDIT.includes(p.status), upd = (o) => act('/api/posts/update', { ids: [p.id], ...o });
-  const d = h('input', { type: 'date', value: p.scheduled_at ? day(p.scheduled_at) : '', disabled: !ed, 'aria-label': 'Ngày đăng' });
-  const t = h('input', { type: 'time', value: p.scheduled_at ? hm(p.scheduled_at) : '', disabled: !ed, 'aria-label': 'Giờ đăng' });
+  const ed = EDIT.includes(p.status), mv = movable(p); if (!mv) pending.delete(p.id);
+  const upd = (o) => act('/api/posts/update', { ids: [p.id], ...o });
+  const d = h('input', { type: 'date', value: pending.get(p.id)?.d ?? (p.scheduled_at ? day(p.scheduled_at) : ''), min: day(Date.now()), disabled: !ed && !mv, 'aria-label': 'Ngày đăng' });
+  const t = h('input', { type: 'time', value: pending.get(p.id)?.t ?? (p.scheduled_at ? hm(p.scheduled_at) : ''), disabled: !ed && !mv, 'aria-label': 'Giờ đăng' });
   const when = () => { if (d.value && t.value) upd({ scheduled_at: toMs(d.value, t.value) }); else if (!d.value && !t.value && p.scheduled_at) upd({ scheduled_at: null }); };
   d.onchange = t.onchange = when;
+  // Bài đã hẹn nằm bên Zernio nên chỉ đổi khi bấm Lưu, tránh gửi đi lúc mới sửa được một nửa.
+  const save = h('div', { class: 'stack' }, h('button', { class: 'main', onclick: async () => {
+    if (!d.value || !t.value) return toast('Hãy chọn đủ ngày và giờ.', true);
+    const ms = toMs(d.value, t.value); if (ms < Date.now() + LEAD) return toast('Giờ mới phải cách hiện tại ít nhất 5 phút.', true);
+    save.querySelector('button').disabled = true; if (await reschedule(p, ms)) { pending.delete(p.id); render(); } else save.querySelector('button').disabled = false; } }, 'Lưu giờ mới'),
+    h('button', { onclick: () => { pending.delete(p.id); render(); } }, 'Giữ giờ cũ'));
+  if (mv) {
+    const changed = () => { const same = d.value === day(p.scheduled_at) && t.value === hm(p.scheduled_at); same ? pending.delete(p.id) : pending.set(p.id, { d: d.value, t: t.value }); save.hidden = same; };
+    d.oninput = t.oninput = d.onchange = t.onchange = changed; changed();
+  }
   const cnt = h('span', { class: 'small mute' }, `${p.caption.length}/2200`);
   return h('article', { class: 'post' + (sel.has(p.id) ? ' sel' : '') },
     h('input', { type: 'checkbox', checked: sel.has(p.id), 'aria-label': 'Chọn ' + p.name, onchange: (e) => { e.target.checked ? sel.add(p.id) : sel.delete(p.id); render(); } }),
@@ -143,7 +158,7 @@ function postRow(p) {
     h('div', { class: 'stack' },
       h('select', { disabled: !ed, 'aria-label': 'Kênh', onchange: (e) => upd({ channel_id: Number(e.target.value) }) }, S.channels.map((c) => h('option', { value: c.id, selected: c.id === p.channel_id }, c.name))),
       h('select', { disabled: !ed, 'aria-label': 'Sản phẩm', onchange: (e) => upd({ product_id: Number(e.target.value) || null }) }, h('option', { value: '' }, 'Chưa chọn sản phẩm'), S.products.map((x) => h('option', { value: x.id, selected: x.id === p.product_id }, x.name)))),
-    h('div', { class: 'stack' }, d, t, h('span', { class: 'tag ' + (p.auto ? 'sending' : p.status) }, label(p)), p.error && h('span', { class: 'small err' }, p.error),
+    h('div', { class: 'stack' }, d, t, mv && save, h('span', { class: 'tag ' + (p.auto ? 'sending' : p.status) }, label(p)), p.error && h('span', { class: 'small err' }, p.error),
       EDIT.includes(p.status) && !p.auto && S.products.find((x) => x.id === p.product_id)?.kind === 'music' && h('span', { class: 'small mute' }, 'Chỉ có nhạc. Nếu là video sản phẩm, hãy chọn lại sản phẩm.'),
       p.url && h('a', { href: /^https:\/\//.test(p.url) ? p.url : '#', target: '_blank', rel: 'noopener' }, 'Xem trên TikTok'),
       p.status === 'unknown' && h('button', { onclick: () => resolveDlg(p) }, 'Xử lý')));
@@ -192,8 +207,8 @@ function sendDlg(posts) {
 let dragId = null;
 const dropOn = (el, fn) => { el.ondragover = (e) => { if (dragId) { e.preventDefault(); el.classList.add('over'); } }; el.ondragleave = () => el.classList.remove('over'); el.ondrop = (e) => { e.preventDefault(); e.stopPropagation(); const p = S.posts.find((x) => x.id === dragId); dragId = null; if (p) fn(p); }; return el; };
 function eventCard(p) {
-  const ed = EDIT.includes(p.status), c = chan(p.channel_id);
-  return h('div', { class: 'ev', draggable: String(ed), style: `--c:${c.color}`, title: ed ? 'Kéo để đổi giờ' : 'Hủy lịch ở mục Video trước khi đổi giờ', ondragstart: () => { dragId = p.id; }, ondragend: () => { dragId = null; }, ondblclick: () => preview(p) },
+  const ed = EDIT.includes(p.status) || movable(p), c = chan(p.channel_id);
+  return h('div', { class: 'ev', draggable: String(ed), style: `--c:${c.color}`, title: ed ? 'Kéo để đổi giờ' : 'Bài này không đổi giờ được nữa', ondragstart: () => { dragId = p.id; }, ondragend: () => { dragId = null; }, ondblclick: () => preview(p) },
     h('div', { class: 'pic', style: thumb(p) }), h('div', {}, h('b', {}, p.scheduled_at ? hm(p.scheduled_at) + ' ' : ''), h('span', { class: 'mute' }, label(p)), h('div', { class: 't' }, p.caption || p.name)));
 }
 function calendarView() {
@@ -201,7 +216,7 @@ function calendarView() {
   weekStart ??= (() => { const n = new Date(today + 'T00:00:00Z').getUTCDay(); return day(toMs(today, '00:00') - ((n + 6) % 7) * DAY); })();
   const days = [...Array(7)].map((_, i) => day(toMs(weekStart, '00:00') + i * DAY));
   const shift = (n) => { weekStart = day(toMs(weekStart, '00:00') + n * 7 * DAY); render(); };
-  const move = (p, ms, cid) => { if (cid && cid !== p.channel_id) return toast(`Bài này thuộc ${chan(p.channel_id).name}. Hãy thả vào khung giờ của kênh đó.`, true); if (ms < Date.now()) return toast('Giờ này đã qua.', true); act('/api/posts/update', { ids: [p.id], scheduled_at: ms }); };
+  const move = (p, ms, cid) => { if (cid && cid !== p.channel_id) return toast(`Bài này thuộc ${chan(p.channel_id).name}. Hãy thả vào khung giờ của kênh đó.`, true); if (ms === p.scheduled_at) return; if (ms < Date.now() + LEAD) return toast('Giờ mới phải cách hiện tại ít nhất 5 phút.', true); if (p.status === 'scheduled') return reschedule(p, ms); act('/api/posts/update', { ids: [p.id], scheduled_at: ms }); };
   const wait = S.posts.filter((p) => !p.scheduled_at && EDIT.includes(p.status));
   return [h('div', { class: 'row', style: 'margin-bottom:12px' }, h('button', { onclick: () => shift(-1) }, 'Tuần trước'), h('button', { onclick: () => { weekStart = null; render(); } }, 'Tuần này'), h('button', { onclick: () => shift(1) }, 'Tuần sau'),
       h('b', {}, `${dm(days[0])} đến ${dm(days[6])}`), S.channels.map((c) => h('span', { style: `--c:${c.color}` }, h('i', { class: 'dot' }), c.name))),
