@@ -29,7 +29,7 @@ Thiếu mô hình thì web vẫn chạy, nhưng dùng caption chung thay vì cap
 
 ## Đăng bài
 
-- **Kênh nối Zernio:** dán khóa API ở mục Kênh. Sau khi bài chuyển sang "Đã hẹn", Zernio giữ video và tự đăng, có thể tắt máy.
+- **Kênh nối Zernio:** dán khóa API ở mục Kênh. Sau khi bài chuyển sang "Đã hẹn", Zernio giữ video và tự đăng, có thể tắt máy. Bài đã hẹn vẫn sửa được caption và ngày giờ, miễn là còn hơn 2 phút mới tới giờ đăng.
 - **Kênh không nối:** mục Hẹn tay xuất video đánh số theo giờ đăng để tự hẹn trên TikTok Studio.
 
 ## Dữ liệu riêng

@@ -237,6 +237,25 @@ async function reschedule(id, ms) {
   if (actual !== ms) throw new Bad('Zernio chưa nhận giờ mới, hãy thử lại', 502);
 }
 
+async function recaption(id, text) {
+  const p = need(one('SELECT * FROM posts WHERE id=?', id), 'Không tìm thấy bài');
+  if (p.status !== 'scheduled') throw new Bad('Chỉ sửa caption ở đây được cho bài đã hẹn', 409);
+  if (p.scheduled_at < Date.now() + 2 * 60e3) throw new Bad('Bài này sắp đăng hoặc đang đăng nên không sửa caption được nữa', 409);
+  const caption = typeof text === 'string' ? text.trim() : '';
+  if (!caption) throw new Bad('Caption không được để trống');
+  if (caption.length > MAX_CAPTION) throw new Bad(`Caption dài quá ${MAX_CAPTION} ký tự`);
+  const same = (r) => typeof r.content === 'string' && r.content.replace(/\r\n/g, '\n').trim() === caption.replace(/\r\n/g, '\n');
+  let r;
+  try { r = await zernio.updatePost(p.remote_id, { content: caption }); }
+  catch (e) {
+    if (!e.ambiguous) throw new Bad('Không sửa được caption: ' + e.message, 502);
+    try { r = await zernio.getPost(p.remote_id); } catch { r = {}; }
+    if (!same(r)) throw new Bad('Mất kết nối khi sửa caption, chưa chắc Zernio đã nhận. Hãy bấm Lưu caption lại.', 502);
+  }
+  if (typeof r.content === 'string' && !same(r)) throw new Bad('Zernio chưa nhận caption mới, hãy thử lại', 502);
+  exec('UPDATE posts SET caption=?,error=NULL WHERE id=?', caption, id);
+}
+
 async function recall(id) {
   const p = need(one('SELECT * FROM posts WHERE id=?', id), 'Không tìm thấy bài');
   if (p.status === 'manual') { exec(`UPDATE posts SET status='draft' WHERE id=?`, id); return; }
@@ -310,6 +329,7 @@ const api = {
     return enqueue(idsOf(b), { comment: !!o.comment, duet: !!o.duet, stitch: !!o.stitch, ai: !!o.ai, commercial: o.commercial });
   },
   'POST /api/posts/reschedule': (b) => reschedule(Number(b.id), Number(b.scheduled_at)),
+  'POST /api/posts/recaption': (b) => recaption(Number(b.id), b.caption),
   'POST /api/posts/recall': async (b) => { for (const id of idsOf(b)) await recall(id); },
   'POST /api/posts/manual': (b) => tx(() => { // người dùng đã tự hẹn bài này trên TikTok Studio
     for (const id of idsOf(b)) { const p = editable(id); if (!p.scheduled_at) throw new Bad('Bài chưa có giờ đăng'); exec(`UPDATE posts SET status='manual',error=NULL WHERE id=?`, id); }

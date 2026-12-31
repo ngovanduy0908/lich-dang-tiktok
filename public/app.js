@@ -24,6 +24,7 @@ const ST = { draft: 'Nháp', sending: 'Đang gửi', scheduled: 'Đã hẹn', pu
 const EDIT = ['draft', 'failed'];
 // Đã tới giờ nhưng Zernio chưa xác nhận: video có thể đã hiện trên TikTok rồi.
 const pending = new Map(); // giờ mới đang chọn cho bài đã hẹn, chưa bấm Lưu
+const pendingCap = new Map(); // caption mới của bài đã hẹn, chưa bấm Lưu
 const LEAD = 5 * 60e3;
 const movable = (p) => p.status === 'scheduled' && p.scheduled_at > Date.now() + 2 * 60e3;
 const reschedule = (p, ms) => act('/api/posts/reschedule', { id: p.id, scheduled_at: ms }, `Đã đổi sang ${hm(ms)} ngày ${dm(day(ms))}.`);
@@ -133,7 +134,7 @@ function videosView() {
     list.length ? list.map(postRow) : h('div', { class: 'empty' }, filter === 'todo' ? 'Chưa có video nào cần làm. Kéo video vào ô phía trên để bắt đầu.' : 'Chưa có bài nào ở mục này.')];
 }
 function postRow(p) {
-  const ed = EDIT.includes(p.status), mv = movable(p); if (!mv) pending.delete(p.id);
+  const ed = EDIT.includes(p.status), mv = movable(p); if (!mv) { pending.delete(p.id); pendingCap.delete(p.id); }
   const upd = (o) => act('/api/posts/update', { ids: [p.id], ...o });
   const d = h('input', { type: 'date', value: pending.get(p.id)?.d ?? (p.scheduled_at ? day(p.scheduled_at) : ''), min: day(Date.now()), disabled: !ed && !mv, 'aria-label': 'Ngày đăng' });
   const t = h('input', { type: 'time', value: pending.get(p.id)?.t ?? (p.scheduled_at ? hm(p.scheduled_at) : ''), disabled: !ed && !mv, 'aria-label': 'Giờ đăng' });
@@ -149,12 +150,22 @@ function postRow(p) {
     const changed = () => { const same = d.value === day(p.scheduled_at) && t.value === hm(p.scheduled_at); same ? pending.delete(p.id) : pending.set(p.id, { d: d.value, t: t.value }); save.hidden = same; };
     d.oninput = t.oninput = d.onchange = t.onchange = changed; changed();
   }
-  const cnt = h('span', { class: 'small mute' }, `${p.caption.length}/2200`);
+  const text = pendingCap.get(p.id) ?? p.caption;
+  const cnt = h('span', { class: 'small mute' }, `${text.length}/2200`);
+  const saveCap = mv && h('div', { class: 'row', hidden: !pendingCap.has(p.id) }, h('button', { class: 'main', onclick: async (e) => {
+    const caption = (pendingCap.get(p.id) ?? '').trim(); if (!caption) return toast('Caption không được để trống.', true);
+    const b = e.currentTarget; b.disabled = true;
+    if (await act('/api/posts/recaption', { id: p.id, caption }, 'Đã lưu caption mới.')) { pendingCap.delete(p.id); render(); } else b.disabled = false; } }, 'Lưu caption'),
+    h('button', { onclick: () => { pendingCap.delete(p.id); render(); } }, 'Giữ caption cũ'));
+  const typed = (e) => {
+    cnt.textContent = `${e.target.value.length}/2200`; if (!mv) return;
+    e.target.value === p.caption ? pendingCap.delete(p.id) : pendingCap.set(p.id, e.target.value); saveCap.hidden = !pendingCap.has(p.id);
+  };
   return h('article', { class: 'post' + (sel.has(p.id) ? ' sel' : '') },
     h('input', { type: 'checkbox', checked: sel.has(p.id), 'aria-label': 'Chọn ' + p.name, onchange: (e) => { e.target.checked ? sel.add(p.id) : sel.delete(p.id); render(); } }),
     h('button', { class: 'thumb', style: thumb(p), 'aria-label': 'Xem ' + p.name, onclick: () => preview(p) }, h('span', {}, Math.round(p.duration) + 's')),
-    h('div', {}, h('textarea', { rows: 4, maxLength: 2200, value: p.caption, disabled: !ed, 'aria-label': 'Caption', placeholder: p.auto ? 'Đang nghe video để viết caption…' : 'Caption và hashtag', oninput: (e) => { cnt.textContent = `${e.target.value.length}/2200`; }, onchange: (e) => upd({ caption: e.target.value }) }),
-      h('div', { class: 'row', style: 'justify-content:space-between' }, h('span', { class: 'small mute' }, p.name), cnt)),
+    h('div', {}, h('textarea', { rows: 4, maxLength: 2200, value: text, disabled: !ed && !mv, 'aria-label': 'Caption', placeholder: p.auto ? 'Đang nghe video để viết caption…' : 'Caption và hashtag', oninput: typed, onchange: (e) => { if (!mv) upd({ caption: e.target.value }); } }),
+      h('div', { class: 'row', style: 'justify-content:space-between' }, h('span', { class: 'small mute' }, p.name), cnt), saveCap),
     h('div', { class: 'stack' },
       h('select', { disabled: !ed, 'aria-label': 'Kênh', onchange: (e) => upd({ channel_id: Number(e.target.value) }) }, S.channels.map((c) => h('option', { value: c.id, selected: c.id === p.channel_id }, c.name))),
       h('select', { disabled: !ed, 'aria-label': 'Sản phẩm', onchange: (e) => upd({ product_id: Number(e.target.value) || null }) }, h('option', { value: '' }, 'Chưa chọn sản phẩm'), S.products.map((x) => h('option', { value: x.id, selected: x.id === p.product_id }, x.name)))),

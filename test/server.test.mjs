@@ -74,6 +74,17 @@ test('toàn bộ luồng', async (t) => {
     z.dropNext = true; assert.equal((await go(at + 7200e3)).code, 200); assert.equal((await state()).posts[0].scheduled_at, remote());
     assert.equal(z.posts.size, n); assert.equal((await post('/api/posts/reschedule', { id: ids[4], scheduled_at: at })).code, 409);
   });
+  await t.test('sửa caption bài đã hẹn, giữ nguyên video và giờ', async () => {
+    const p0 = (await state()).posts[0], n = z.posts.size, up = z.uploads, go = (caption) => post('/api/posts/recaption', { id: ids[0], caption });
+    const cap = async () => (await state()).posts[0].caption, remote = [...z.posts.values()].find((x) => x.content === p0.caption);
+    for (const c of ['', '   ', null, 'a'.repeat(2201)]) assert.equal((await go(c)).code, 400);
+    assert.equal(await cap(), p0.caption);
+    assert.equal((await go('Mới 💃\n#a')).code, 200); assert.equal(await cap(), 'Mới 💃\n#a'); assert.equal(remote.content, 'Mới 💃\n#a');
+    z.dropNext = true; assert.equal((await go('Đã tới nơi')).code, 200); assert.equal(await cap(), 'Đã tới nơi');
+    z.lostNext = true; assert.equal((await go('Chưa tới nơi')).code, 502); assert.equal(await cap(), 'Đã tới nơi'); assert.equal(remote.content, 'Đã tới nơi');
+    assert.equal(Date.parse(remote.scheduledFor), p0.scheduled_at); assert.equal((await state()).posts[0].scheduled_at, p0.scheduled_at);
+    assert.equal(z.posts.size, n); assert.equal(z.uploads, up); assert.equal((await post('/api/posts/recaption', { id: ids[4], caption: 'x' })).code, 409);
+  });
   await t.test('bài đã hẹn không sửa/xóa được, hủy lịch thì được', async () => {
     assert.equal((await post('/api/posts/update', { ids: [ids[0]], caption: 'x' })).code, 409);
     assert.equal((await post('/api/posts/delete', { ids: [ids[0]] })).code, 409);

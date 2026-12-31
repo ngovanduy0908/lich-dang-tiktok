@@ -16,7 +16,7 @@ export function fakeZernio(port = 0) {
       const k = q.headers['idempotency-key'], old = f.keys.get(k);
       if (old) return old.raw === raw.toString() ? out(201, old.post) : out(422, { error: { code: 'idempotency_key_reused', message: 'reused' } });
       if (f.rejectNext) { f.rejectNext = false; return out(400, { error: { code: 'invalid_field_value', message: 'Sai noi dung', issues: [] } }); }
-      const b = JSON.parse(raw), id = 'post_' + (f.posts.size + 1), post = { id, status: 'scheduled', scheduledFor: b.scheduledFor, body: b, platforms: [{ platform: 'tiktok', status: 'pending', scheduledFor: b.scheduledFor }] };
+      const b = JSON.parse(raw), id = 'post_' + (f.posts.size + 1), post = { id, status: 'scheduled', scheduledFor: b.scheduledFor, content: b.content, body: b, platforms: [{ platform: 'tiktok', status: 'pending', scheduledFor: b.scheduledFor }] };
       f.posts.set(id, post); f.keys.set(k, { raw: raw.toString(), post });
       if (f.dropNext) { f.dropNext = false; return r.destroy(); }
       return out(201, post);
@@ -25,7 +25,10 @@ export function fakeZernio(port = 0) {
     if (q.method === 'DELETE') { f.posts.delete(p.id); return out(200, { id: p.id, deleted: true }); }
     if (q.method === 'PATCH') {
       if (p.platforms[0].status === 'published') return out(400, { error: { code: 'invalid_resource_state', message: 'Published' } });
-      const { scheduledFor } = JSON.parse(raw); p.scheduledFor = p.platforms[0].scheduledFor = scheduledFor;
+      const c = JSON.parse(raw);
+      if (f.lostNext) { f.lostNext = false; return r.destroy(); } // mất mạng trước khi kịp lưu
+      if (c.scheduledFor) p.scheduledFor = p.platforms[0].scheduledFor = c.scheduledFor;
+      if ('content' in c) p.content = c.content;
       if (f.dropNext) { f.dropNext = false; return r.destroy(); }
       return out(200, p);
     }
